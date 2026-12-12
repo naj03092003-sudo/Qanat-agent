@@ -1,0 +1,45 @@
+
+--- new extraction run ---
+--- attempt 1: 0 rows accepted ---
+Forbidden try/except construct at line(s) 13. Remove every try/except block and rewrite the complete parser without exception handling; keep its table extraction logic and return transaction rows.
+RL state=forbidden_construct selected_action=write_without_exceptions
+RL state=forbidden_construct action=write_without_exceptions outcome=forbidden_construct reward=-0.30 q=-0.27 visits=3
+--- attempt 2: 0 rows accepted ---
+Forbidden try/except construct at line(s) 18. Remove every try/except block and rewrite the complete parser without exception handling; keep its table extraction logic and return transaction rows.
+RL state=forbidden_construct selected_action=remove_exception_handling
+RL state=forbidden_construct action=remove_exception_handling outcome=forbidden_construct reward=-0.30 q=-0.37 visits=3
+--- attempt 3: 0 rows accepted ---
+Forbidden try/except construct at line(s) 20. Remove every try/except block and rewrite the complete parser without exception handling; keep its table extraction logic and return transaction rows.
+RL state=forbidden_construct selected_action=write_without_exceptions
+RL state=forbidden_construct action=write_without_exceptions outcome=execution_error reward=-0.20 q=-0.25 visits=4
+--- attempt 4: 0 rows accepted ---
+The code crashed:
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+  File "D:\qanat_agent\bank_agent_port9696\patterns\axis_draft.py", line 16, in parse
+    try_idx = header.index("TRANSACTION DATE")
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ValueError: 'TRANSACTION DATE' is not in list
+
+RL state=execution_error selected_action=guard_table_shapes
+RL state=execution_error action=guard_table_shapes outcome=empty_parse reward=-0.60 q=-0.45 visits=2
+--- attempt 5: 0 rows accepted ---
+parse() must return a non-empty list of dicts.
+The parser found no usable transactions. Extracted layout:
+PAGE 1, TABLE 1 (26 rows): row 0: ['S.NO', 'Transaction\nDate\n(dd/mm/yyyy)', 'Value Date\n(dd/mm/yyyy)', 'Particulars', 'Amount(INR)', 'Debit/Credit', 'Balance(INR)', 'Cheque\nNumber', 'Branch Name(SOL)'] row 1: ['1', '', '', 'OPENING BALANCE', '', '', '11,42,857.51', '', 'KALINA, MUMBAI [MH]'] row 2: ['2', '02/04/2026', '02/04/2026', 'CLG/000985/170326/Icici Bank/RAHEJA\nRESIDENCY G C', '44,018.00', 'CR', '11,86,875.51', '000985', 'KALINA, MUMBAI [MH]\n(2568)']
+PAGE 2, TABLE 1 (35 rows): row 0: ['S.NO', 'Transaction\nDate\n(dd/mm/yyyy)', 'Value Date\n(dd/mm/yyyy)', 'Particulars', 'Amount(INR)', 'Debit/Credit', 'Balance(INR)', 'Cheque\nNumber', 'Branch Name(SOL)'] row 1: ['26', '12/05/2026', '12/05/2026', 'CLG/521250/300426/The Sarasw/SA', '29,700.00', 'CR', '2,29,428.51', '521250', 'KALINA, MUMBAI [MH]\n(2568)']
+RL state=empty_parse selected_action=parse_detected_transaction_tables
+RL state=empty_parse action=parse_detected_transaction_tables outcome=empty_parse reward=-0.60 q=-0.60 visits=2
+--- attempt 6: 0 rows accepted ---
+parse() must return a non-empty list of dicts.
+The parser found no usable transactions. Extracted layout:
+PAGE 1, TABLE 1 (26 rows): row 0: ['S.NO', 'Transaction\nDate\n(dd/mm/yyyy)', 'Value Date\n(dd/mm/yyyy)', 'Particulars', 'Amount(INR)', 'Debit/Credit', 'Balance(INR)', 'Cheque\nNumber', 'Branch Name(SOL)'] row 1: ['1', '', '', 'OPENING BALANCE', '', '', '11,42,857.51', '', 'KALINA, MUMBAI [MH]'] row 2: ['2', '02/04/2026', '02/04/2026', 'CLG/000985/170326/Icici Bank/RAHEJA\nRESIDENCY G C', '44,018.00', 'CR', '11,86,875.51', '000985', 'KALINA, MUMBAI [MH]\n(2568)']
+PAGE 2, TABLE 1 (35 rows): row 0: ['S.NO', 'Transaction\nDate\n(dd/mm/yyyy)', 'Value Date\n(dd/mm/yyyy)', 'Particulars', 'Amount(INR)', 'Debit/Credit', 'Balance(INR)', 'Cheque\nNumber', 'Branch Name(SOL)'] row 1: ['26', '12/05/2026', '12/05/2026', 'CLG/521250/300426/The Sarasw/SA', '29,700.00', 'CR', '2,29,428.51', '521250', 'KALINA, MUMBAI [MH]\n(2568)']
+RL state=empty_parse selected_action=use_text_layout
+RL state=empty_parse action=use_text_layout outcome=partial_rows reward=0.57 q=-0.21 visits=3
+--- attempt 7: 24 rows accepted ---
+Total debits is 2378929.00, statement says 8650509.00
+Total credits is 1435800.00, statement says 8190152.00
+Last balance is 199728.51, closing balance is 682500.51; rows at the end are missing
+RL state=totals_error selected_action=inspect_statement_totals_and_rows
+RL state=totals_error action=inspect_statement_totals_and_rows outcome=passed reward=1.00 q=1.00 visits=1

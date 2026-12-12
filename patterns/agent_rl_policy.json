@@ -1,37 +1,71 @@
 {
-  "version": 2,
+  "version": 3,
   "q": {
     "date_error": {
-      "normalize_printed_dates": -1.0
-    },
-    "empty_parse": {
-      "scan_table_headers": -1.0,
-      "use_text_layout": -1.0,
-      "check_row_mapping": -1.0
+      "normalize_printed_dates": -0.15,
+      "check_date_column": -0.26666666666666666
     },
     "forbidden_construct": {
-      "remove_exception_handling": -1.0,
-      "write_without_exceptions": -1.0
+      "remove_exception_handling": -0.46,
+      "write_without_exceptions": -0.2
     },
     "execution_error": {
-      "fix_reported_exception": -1.0
+      "fix_reported_exception": -0.37999999999999995,
+      "guard_table_shapes": -0.2375
+    },
+    "empty_parse": {
+      "scan_table_headers": -0.5166666666666666,
+      "use_text_layout": -0.33035714285714285,
+      "check_row_mapping": -0.5249999999999999,
+      "parse_detected_transaction_tables": -0.5153846153846153
+    },
+    "totals_error": {
+      "inspect_statement_totals_and_rows": 1.0
+    },
+    "validation_error": {
+      "repair_transaction_mapping": 0.22499999999999998,
+      "recover_missing_rows": 0.0
+    },
+    "balance_error": {
+      "verify_amount_balance_columns": -0.09999999999999999,
+      "inspect_skipped_transaction_rows": -0.16363636363636364
+    },
+    "missing_opening_balance": {
+      "find_balance_brought_forward": -0.6
     }
   },
   "visits": {
     "date_error": {
-      "normalize_printed_dates": 1
-    },
-    "empty_parse": {
-      "scan_table_headers": 1,
-      "use_text_layout": 1,
-      "check_row_mapping": 1
+      "normalize_printed_dates": 2,
+      "check_date_column": 3
     },
     "forbidden_construct": {
-      "remove_exception_handling": 2,
-      "write_without_exceptions": 1
+      "remove_exception_handling": 5,
+      "write_without_exceptions": 5
     },
     "execution_error": {
-      "fix_reported_exception": 1
+      "fix_reported_exception": 5,
+      "guard_table_shapes": 6
+    },
+    "empty_parse": {
+      "scan_table_headers": 12,
+      "use_text_layout": 14,
+      "check_row_mapping": 12,
+      "parse_detected_transaction_tables": 13
+    },
+    "totals_error": {
+      "inspect_statement_totals_and_rows": 1
+    },
+    "validation_error": {
+      "repair_transaction_mapping": 3,
+      "recover_missing_rows": 2
+    },
+    "balance_error": {
+      "verify_amount_balance_columns": 11,
+      "inspect_skipped_transaction_rows": 11
+    },
+    "missing_opening_balance": {
+      "find_balance_brought_forward": 1
     }
   }
 }

@@ -1,1 +1,0 @@
-{"error":"FAILED after 8 attempts. See patterns/hdfc_errors.log and patterns/hdfc_draft.py. Last error: Remove every try/except block: it hides the real error."}

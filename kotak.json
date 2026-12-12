@@ -1,1 +1,0 @@
-{"error":"FAILED after 8 attempts. See patterns/hdfc_errors.log and patterns/hdfc_draft.py. Last error: parse() must return a non-empty list of dicts."}

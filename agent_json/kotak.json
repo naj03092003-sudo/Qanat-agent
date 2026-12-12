@@ -1,0 +1,11 @@
+{
+  "source_pdf": "kotak.pdf",
+  "status": "passed",
+  "finished_at": "2026-12-12T15:00:58.270784+00:00",
+  "pattern": "kotak_pattern_1.py",
+  "transaction_count": 3015,
+  "warnings": [],
+  "output_json": "output\\json\\kotak.json",
+  "log_file": "logs\\kotak.log",
+  "attempts": []
+}

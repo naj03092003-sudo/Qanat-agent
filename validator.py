@@ -38,9 +38,12 @@ def pdf_facts(pages):
             facts[key] = money("".join(m.groups(default="")))
 
     side = rf"({NUM})(\s*\(?(?:Cr|Dr)\b\)?)?"
-    find("opening", rf"opening\s+balance\s*:?\s*(?:INR)?\s*{side}")
+    currency = r"(?:[A-Z]{3})?\s*"
+    find("opening", rf"opening\s+balance\s*:?\s*{currency}{side}")
+    find("opening", rf"balance\s+brought\s+forward\s*:?\s*{currency}{side}")
     find("opening", rf"\bB/F\s+{side}")
-    find("closing", rf"closing\s+balance\s*:?\s*(?:INR)?\s*{side}")
+    find("closing", rf"closing\s+balance\s*:?\s*{currency}{side}")
+    find("closing", rf"balance\s+carried\s+forward\s*:?\s*{currency}{side}")
     for key, word in (("debit", "(?:Withdrawal|Debit)"), ("credit", "(?:Deposit|Credit)")):
         find(key, rf"Total {word}(?:\s+Amount)?\s*:?\s*({NUM})")
         m = re.search(rf"{word} Count\s*:?\s*(\d+)", text, re.I)
@@ -59,11 +62,11 @@ def pdf_facts(pages):
 
 
 def context(pages, balance_text):
-    """Page text around a balance, so the model can see what it skipped."""
+    """Nearby page text before and after a balance, so skipped rows are visible."""
     lines = "\n".join(p["text"] for p in pages).splitlines()
     for i, line in enumerate(lines):
         if balance_text and balance_text in line:
-            return "\n".join(lines[i:i + 12])
+            return "\n".join(lines[max(0, i - 10):i + 13])
     return ""
 
 
@@ -98,8 +101,8 @@ def build(rows, pages, facts, bank_name, bank_code):
                 errors.append(
                     f"Row {i}: previous balance {previous}, this balance {balance}, so the change is "
                     f"{change}, but amount={amount} type={kind or None}. A row was skipped or a column "
-                    f"is wrong. Row you returned: {r}\nPage text after the previous row:\n"
-                    f"{context(pages, previous_text)}")
+                    f"is wrong. Row you returned: {r}\nNearby statement text around the row:\n"
+                    f"{context(pages, previous_text or str(r.get('balance')))}")
                 break
         previous, previous_text = balance, str(r.get("balance"))
         txns.append({

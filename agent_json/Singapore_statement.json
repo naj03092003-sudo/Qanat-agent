@@ -1,0 +1,12 @@
+{
+  "source_pdf": "Singapore_statement.pdf",
+  "status": "stopped",
+  "updated_at": "2026-12-12T18:32:44.925880+00:00",
+  "pattern": null,
+  "transaction_count": 0,
+  "warnings": [],
+  "output_json": null,
+  "log_file": "logs\\Singapore_statement.log",
+  "raw_attempts": "agent_json\\Singapore_statement.jsonl",
+  "error": "Stopped by user; the best generated draft is kept in patterns/."
+}

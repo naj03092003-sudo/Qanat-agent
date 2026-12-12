@@ -4,12 +4,14 @@ import hmac
 import os
 import tempfile
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
 from flask import Flask, jsonify, request
 
-from agent import AgentError, LLM_BASE_URL, LLM_MODEL, extract_statement
+from agent import (AgentError, LLM_BASE_URL, LLM_MODEL, append_agent_event, append_file_log,
+                   extract_statement, save_run_artifacts)
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024
@@ -30,20 +32,35 @@ def extract():
     file, bank = request.files.get("file"), request.form.get("bank", "")
     if not file:
         return jsonify(error="send form field 'file' (PDF)"), 400
+    source_name = Path(file.filename or "statement.pdf").name
     with tempfile.TemporaryDirectory() as tmp:
         pdf = Path(tmp) / "statement.pdf"
         file.save(pdf)
         try:
             with LOCK:
-                data, _, _ = extract_statement(
+                data, warnings, pattern = extract_statement(
                     pdf, bank, request.form.get("password"),
-                    api_key=os.getenv("LLM_API_KEY", "EMPTY"))
+                    api_key=os.getenv("LLM_API_KEY", "EMPTY"), source_name=source_name)
+                save_run_artifacts(source_name, "passed", data, warnings, pattern)
         except AgentError as e:
+            append_file_log(source_name, f"FAILED: {e}")
+            append_agent_event(source_name, {"event": "run_failed", "error": str(e),
+                                             "finished_at": datetime.now(timezone.utc).isoformat()})
+            save_run_artifacts(source_name, "failed", error=str(e))
             return jsonify(error=str(e)), 422
         except requests.RequestException as e:
+            append_file_log(source_name, f"FAILED: LLM request: {e}")
+            append_agent_event(source_name, {"event": "run_failed", "error": f"LLM request: {e}",
+                                             "finished_at": datetime.now(timezone.utc).isoformat()})
+            save_run_artifacts(source_name, "failed", error=f"LLM request: {e}")
             return jsonify(error=f"cannot reach the LLM server: {e}"), 502
         except Exception as e:
             app.logger.exception("extraction failed")
+            append_file_log(source_name, f"FAILED ({type(e).__name__}): {e}")
+            append_agent_event(source_name, {"event": "run_failed",
+                                             "error": f"{type(e).__name__}: {e}",
+                                             "finished_at": datetime.now(timezone.utc).isoformat()})
+            save_run_artifacts(source_name, "failed", error=f"{type(e).__name__}: {e}")
             return jsonify(error=f"could not read the PDF (check the password): {type(e).__name__}"), 400
     return jsonify(xnsTransactions=data["xnsTransactions"])
 
