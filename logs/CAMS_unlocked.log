@@ -1,0 +1,28 @@
+
+--- run started 2026-12-12T19:11:24.026845+00:00 ---
+PASS pattern=typed_reader; rows=880
+
+--- run started 2026-12-12T19:22:11.773840+00:00 ---
+attempt 1: 0 rows, rules
+Hard rules broken: line 24: try/except is forbidden
+attempt 2: 0 rows, empty
+parse() must return a non-empty list of dicts.
+attempt 3: 0 rows, rules
+Hard rules broken: line 14: try/except is forbidden
+attempt 4: 0 rows, empty
+parse() must return a non-empty list of dicts.
+attempt 5: 0 rows, empty
+parse() must return a non-empty list of dicts.
+attempt 6: 0 rows, rules
+Hard rules broken: line 44: try/except is forbidden
+no pattern generated: no parser passed within the budget (best 0 rows; last problem: Hard rules broken: line 44: try/except is forbidden). Draft kept: hdfc_draft_CAMS_unlocked.py
+PASS pattern=typed_reader; rows=880
+
+--- run started 2026-12-12T19:27:45.749373+00:00 ---
+PASS pattern=hdfc_pattern_1.py; rows=880
+
+--- run started 2026-12-12T19:30:02.404132+00:00 ---
+PASS pattern=hdfc_pattern_1.py; rows=880
+
+--- run started 2026-12-12T19:30:38.543908+00:00 ---
+PASS pattern=hdfc_pattern_1.py; rows=880

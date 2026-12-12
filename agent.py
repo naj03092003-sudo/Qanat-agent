@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Qwen (on vLLM) writes patterns/<bank>_pattern_<n>.py. The agent runs it, checks it,
-reuses it next time, and asks for a new one only when no saved pattern fits."""
+reuses it next time, and asks for a new one only when no saved pattern fits.
+
+Loop rules: a fixed attempt and time budget, never run the same code twice, always show
+the model code together with the errors THAT code produced, and resume the best draft."""
 import argparse
 import ast
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -11,6 +13,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pdfplumber
@@ -26,76 +30,102 @@ AGENT_JSON_DIR = ROOT / "agent_json"
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://45.194.2.101:9004/v1")
 LLM_MODEL = os.getenv("LLM_MODEL", "Qwen/Qwen3.5-9B")
 THINKING = os.getenv("LLM_THINKING") == "1"
+MAX_ATTEMPTS = int(os.getenv("MAX_ATTEMPTS", "8"))
+MAX_SECONDS = int(os.getenv("MAX_SECONDS", "900"))
+MAX_STALL = int(os.getenv("MAX_STALL", "5"))  # attempts in a row with no extra accepted rows
 BANKS = {"UTIB": "Axis", "KKBK": "Kotak", "HDFC": "HDFC", "ICIC": "ICICI", "SBIN": "SBI",
          "PUNB": "PNB", "BARB": "BOB", "CNRB": "Canara", "UBIN": "Union", "IDFB": "IDFC",
          "INDB": "IndusInd", "YESB": "Yes", "FDRL": "Federal"}
 
-SYSTEM = r"""You write one small Python function that finds the transaction rows of one bank statement layout.
-Reply with ONE complete Python file in a ```python block and nothing else.
+SYSTEM = r"""You are a parser engineer. You write ONE Python function that extracts every transaction
+from ONE bank statement layout. An automatic validator runs your code and checks it with arithmetic:
+each balance must equal the previous balance plus or minus the amount, and printed totals must match.
+A single skipped, merged or invented row fails.
 
+OUTPUT: one complete Python file in a ```python block. No explanation.
+
+CONTRACT
 def parse(pages):
     # pages: list of {"text": str, "tables": [table, ...]}, one per PDF page.
-    # A table is a list of rows; a row is a LIST of cells (str or None). Use row[3], never row.get().
-    # Return a list of dicts, one per transaction, with values copied as printed (all strings):
-    #   "date", "narration", "cheque" (or None), "amount", "balance",
-    #   "type": "DR" or "CR" if the statement prints it, otherwise None
+    # A table is a list of rows. A row is a LIST of cells (str or None): use row[3], never row.get().
+    # Return one dict per transaction, values copied exactly as printed (strings):
+    #   "date", "narration", "cheque" (or None), "amount", "balance", "type" ("DR", "CR" or None)
 
-Rules:
-- Copy dates and amounts as printed. Set `type` from a printed DR/CR field, or from a populated
-  Debit/Withdrawal versus Credit/Deposit column when the statement separates those columns.
-  Do not calculate the amount or balance. Return type None only when the statement provides no
-  direction marker or separate debit/credit columns.
-- Only `import re` is allowed. No try/except. No file or network access. Nothing hard-coded from this statement.
-- Never include try/except; the validator rejects it.
-- Read every page. Skip headers, opening balance, totals, summaries and footers.
-- Inspect every row in each table for its header; a section title can appear before the header.
-- Derive column positions from the header and check a data row before mapping values. Do not assume
-  the header is table[0] or that a column has a fixed index.
-- If the tables hold the transactions, use them and keep rows whose date cell contains a date.
-- If there are no usable tables, parse the text line by line. A transaction usually starts with a date;
-  tolerate a short page artifact immediately before the date when the rest of the line has a valid
-  transaction shape. Narration may wrap onto following lines, and rows may be cut by a page break.
-- Keep it under 60 lines.
+HARD RULES (the file is rejected if broken)
+1. The only import allowed is `import re`.
+2. No try/except. No file, network, eval or exec.
+3. No dates, amounts, balances or narrations copied from the statement into the code.
+4. Under 60 lines.
 
-TEXT statements: NEVER use line.split() to find columns, because narration contains spaces and a reference
-can be stuck to the narration. Match the line from both ends with one regex and adapt this template:
+METHOD, in this order
+1. SOURCE. If the tables contain the transactions, use the tables. Use page text only if the tables
+   are missing, headerless one-row fragments, or incomplete.
+2. COLUMNS. Find the header row by scanning all rows (a title may come before it). Get column
+   indexes from header names. Later pages may have no header: keep the indexes from the earlier page.
+3. ROWS. A transaction row has a date in its date cell. Read ALL pages. Skip headers, opening
+   balance, totals, summaries and footers.
+4. TYPE. Use the printed DR/CR field, or which of Debit/Withdrawal or Credit/Deposit is filled
+   (that filled cell is also the amount). Otherwise None. Never calculate amount or balance.
+5. NARRATION. Append wrapped lines to the current transaction. A row may be cut by a page break.
 
-    FIRST = re.compile(r"^(\d{2}-\d{2}-\d{4})\s+(.*?)\s*([\d,]+\.\d{2})\s+([\d,]+\.\d{2}\((?:Cr|Dr)\))$")
+TEXT LAYOUTS
+Never use line.split() to find columns: narration contains spaces. Match each transaction line from
+both ends with one regex, and adapt this template to the real layout:
+
+    FIRST = re.compile(r"^(\d{2}-\d{2}-\d{4})\s+(.*?)\s*([\d,]+\.\d{2})\s+([\d,]+\.\d{2}(?:\((?:Cr|Dr)\))?)$")
     rows = []
     for page in pages:
-        current = None                      # page headers come before the first match, so they are ignored
+        current = None                      # ignores page headers
         for line in page["text"].splitlines():
             line = line.strip()
             m = FIRST.match(line)
             if m:
                 date, middle, amount, balance = m.groups()
-                ref = re.search(r"([A-Z]+-?\d{6,})$", middle)    # reference at the end of the middle part
+                ref = re.search(r"([A-Z]+-?\d{6,})$", middle)
                 current = {"date": date, "narration": middle[:ref.start()] if ref else middle,
-                           "cheque": ref[1] if ref else None, "amount": amount, "balance": balance,
-                           "type": None}
+                           "cheque": ref[1] if ref else None, "amount": amount,
+                           "balance": balance, "type": None}
                 rows.append(current)
-            elif line.startswith(("Statement Summary", "Opening Balance")):   # footer words of this statement
+            elif line.startswith(("Statement Summary", "Opening Balance")):   # this layout's footer words
                 current = None
             elif current and line:
-                current["narration"] += " " + line      # wrapped narration
-    return rows"""
+                current["narration"] += " " + line
+    return rows
+If extraction glued two transactions onto one line, split the text at every transaction date first.
+
+FIXING A FAILURE
+The validator names the first bad row and shows nearby text. Find the cause in that text (wrong
+column, missed date format, wrapped or merged line, page break), then change exactly that. Keep the
+parts that already work. Make it general: the same code must work on next month's statement."""
+
+# One focused instruction per failure type.
+HINTS = {
+    "empty": "Nothing was extracted. Check the data source (tables or text) and the date pattern "
+             "against the sample.",
+    "rules": "Fix the broken hard rule. Do not work around it.",
+    "crash": "Fix the exact error shown. Check row length before indexing.",
+    "fields": "Check the column mapping or regex groups for the row shown.",
+    "balance": "Look at the text near the bad row: a transaction is missing or merged, or amount, "
+               "balance or debit/credit is read from the wrong column.",
+    "opening": "Set type to DR or CR from the debit/credit column or printed marker.",
+    "totals": "Rows are missing or extra. Check all pages, and exclude summary and total lines.",
+}
+
 
 class AgentError(Exception):
     pass
 
 
-def artifact_stem(source_name):
-    """Make a safe, readable per-input artifact name from the uploaded/CLI filename."""
-    stem = Path(Path(str(source_name or "statement.pdf")).name).stem
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._") or "statement"
+def now():
+    return datetime.now(timezone.utc).isoformat()
 
 
 def artifact_paths(source_name):
-    stem = artifact_stem(source_name)
-    return {"json": OUTPUT_JSON_DIR / f"{stem}.json",
-            "log": LOG_DIR / f"{stem}.log",
+    stem = Path(Path(str(source_name or "statement.pdf")).name).stem
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._") or "statement"
+    return {"json": OUTPUT_JSON_DIR / f"{stem}.json", "log": LOG_DIR / f"{stem}.log",
             "agent_json": AGENT_JSON_DIR / f"{stem}.jsonl",
-            "manifest": AGENT_JSON_DIR / f"{stem}.json"}
+            "manifest": AGENT_JSON_DIR / f"{stem}.json", "stem": stem}
 
 
 def append_file_log(source_name, message):
@@ -107,7 +137,6 @@ def append_file_log(source_name, message):
 
 
 def append_agent_event(source_name, event):
-    """Append one raw attempt or lifecycle event without retaining run history in memory."""
     path = artifact_paths(source_name)["agent_json"]
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
@@ -115,46 +144,15 @@ def append_agent_event(source_name, event):
     return path
 
 
-def migrate_legacy_agent_attempts(source_name):
-    """Preserve older per-file JSON attempt arrays when switching to streamed JSONL."""
-    paths = artifact_paths(source_name)
-    if paths["agent_json"].exists() or not paths["manifest"].exists():
-        return
-    try:
-        old = json.loads(paths["manifest"].read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return
-    attempts = old.get("attempts", []) if isinstance(old, dict) else []
-    if not attempts:
-        return
-    paths["agent_json"].parent.mkdir(parents=True, exist_ok=True)
-    with paths["agent_json"].open("w", encoding="utf-8") as f:
-        f.write(json.dumps({"event": "legacy_attempt_history_imported",
-                            "source_pdf": old.get("source_pdf", source_name)},
-                           ensure_ascii=False) + "\n")
-        for attempt in attempts:
-            event = dict(attempt)
-            event["event"] = "attempt"
-            f.write(json.dumps(event, ensure_ascii=False) + "\n")
-        if old.get("error"):
-            f.write(json.dumps({"event": "run_failed", "error": old["error"]},
-                               ensure_ascii=False) + "\n")
-
-
-def save_run_artifacts(source_name, status, data=None, warnings=None, pattern=None,
-                       error=None):
-    """Write transaction output and a small manifest; raw attempts are streamed to JSONL."""
+def save_run_artifacts(source_name, status, data=None, warnings=None, pattern=None, error=None):
     paths = artifact_paths(source_name)
     paths["json"].parent.mkdir(parents=True, exist_ok=True)
     paths["manifest"].parent.mkdir(parents=True, exist_ok=True)
     if data is not None:
-        paths["json"].write_text(json.dumps(data, indent=2, ensure_ascii=False),
-                                  encoding="utf-8")
-    manifest = {"source_pdf": Path(str(source_name)).name,
-                "status": status,
-                "updated_at": datetime.now(timezone.utc).isoformat(),
+        paths["json"].write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    manifest = {"source_pdf": Path(str(source_name)).name, "status": status, "updated_at": now(),
                 "pattern": pattern,
-                "transaction_count": len(data.get("xnsTransactions", [])) if data else 0,
+                "transaction_count": len(data["xnsTransactions"]) if data else 0,
                 "warnings": warnings or [],
                 "output_json": str(paths["json"].relative_to(ROOT)) if data is not None else None,
                 "log_file": str(paths["log"].relative_to(ROOT)),
@@ -162,7 +160,7 @@ def save_run_artifacts(source_name, status, data=None, warnings=None, pattern=No
     if error:
         manifest["error"] = str(error)
     paths["manifest"].write_text(json.dumps(manifest, indent=2, ensure_ascii=False),
-                                  encoding="utf-8")
+                                 encoding="utf-8")
     return paths
 
 
@@ -186,10 +184,16 @@ def join_page_breaks(pages):
     return pages
 
 
+def upright(obj):
+    """False for rotated margin print, which otherwise lands in the middle of transaction lines."""
+    return obj.get("object_type") != "char" or obj.get("upright", True)
+
+
 def read_pdf(path, password):
     with pdfplumber.open(path, password=password or "") as pdf:
         return join_page_breaks(
-            [{"text": p.extract_text() or "", "tables": p.extract_tables()} for p in pdf.pages])
+            [{"text": re.sub(r"\(cid:\d+\)", "", p.extract_text() or "").replace("\x02", "-"), "tables": p.extract_tables()}
+             for p in (page.filter(upright) for page in pdf.pages)])
 
 
 def detect_bank(pages, given):
@@ -198,352 +202,322 @@ def detect_bank(pages, given):
     labelled = re.search(r"IFSC(?:\s*Code)?\s*:?\s*([A-Z]{4})0[A-Z0-9]{6}", text)
     codes = [labelled[1]] if labelled else re.findall(r"\b([A-Z]{4})0[A-Z0-9]{6}\b", text)
     code = next((c for c in codes if c in BANKS), codes[0] if codes else None)
-    name = BANKS.get(code) or code or re.sub(r"\W", "", given or "")
+    printed = re.search(r"\b(DBS|POSB|OCBC|UOB|HSBC|Citibank|Maybank|Standard Chartered)\b", text)
+    name = BANKS.get(code) or code or re.sub(r"\W", "", given or "") or (
+        re.sub(r"\W", "", printed[1]) if printed else "")
     if not name:
         raise AgentError("could not detect the bank from the PDF; send the bank name")
     return name, code
 
 
+def dated_lines(page):
+    """Lines that look like the start of a transaction: a date first, an amount somewhere after."""
+    start = r"\s*(\d{2}[-/. ](\d{2}|[A-Za-z]{3})[-/. ]\d{2,4}|\d{4}-\d{2}-\d{2})\b.*\d\.\d{2}"
+    return [x for x in page["text"].splitlines() if re.match(start, x)]
+
+
 def sample(pages):
+    """First, second and last page: enough to see the header, continuation and footer."""
     parts, n = [], len(pages)
-    for i in sorted({0, 1, n - 1} & set(range(n))):
-        parts.append(f"--- PAGE {i + 1} of {n}: TEXT ---\n{pages[i]['text'][:2500]}")
+    busy = [i for i, p in enumerate(pages) if dated_lines(p)] or list(range(n))
+    for i in sorted({busy[0], busy[len(busy) // 2], busy[-1]}):
+        parts.append(f"--- PAGE {i + 1} of {n}: TEXT ---\n{pages[i]['text'][:3500]}")
         for table in pages[i]["tables"]:
             shown = table if len(table) <= 12 else table[:8] + table[-4:]
             parts.append(f"--- PAGE {i + 1}: TABLE ---\n" + "\n".join(map(repr, shown)))
     return "\n".join(parts)
 
 
-def transaction_table_guidance(pages):
-    """Return generic, data-driven guidance when tables resemble transaction ledgers."""
-    candidates, row_fragments = [], []
-    for page_index, page in enumerate(pages, 1):
-        for table_index, table in enumerate(page["tables"], 1):
-            if (len(table) <= 2 and table and isinstance(table[0], list) and table[0] and
-                    re.fullmatch(r"\s*\d{2}[-/]\d{2}[-/]\d{4}\s*", str(table[0][0] or ""))):
-                row_fragments.append(
-                    f"PAGE {page_index}, TABLE {table_index}: {table[0]!r}")
-            for row_index, row in enumerate(table):
-                labels = " ".join(str(cell or "") for cell in row).lower()
-                has_date = "date" in labels
-                has_amount = any(word in labels for word in
-                                 ("amount", "debit", "credit", "withdrawal", "deposit"))
-                has_balance = "balance" in labels
-                has_narration = any(word in labels for word in
-                                    ("narration", "description", "particulars", "remarks"))
-                if sum((has_date, has_amount, has_balance, has_narration)) >= 3:
-                    data_rows = [r for r in table[row_index + 1:]
-                                 if any(str(cell or "").strip() for cell in r)][:2]
-                    candidates.append(
-                        f"PAGE {page_index}, TABLE {table_index}, HEADER ROW {row_index}: "
-                        f"{row!r}; example data rows: {data_rows!r}")
-                    break
-    if not candidates:
-        if len(row_fragments) >= 3:
-            return ("NO USABLE TABLE HEADERS. The PDF extractor split transactions into separate "
-                    "headerless one-row table fragments. Do not use those fragments as the full "
-                    "statement; parse the page text as the source of truth so intermediate rows "
-                    "are not missed. Detect each dated line, read amount and balance from its end, "
-                    "and attach following wrapped narration lines until the next dated row. "
-                    "Some PDF overlays may put a short token before the date. Example fragments:\n"
-                    + "\n".join(row_fragments[:6]))
-        return ("No transaction-like table header was detected. Use tables if inspection finds "
-                "transaction columns; otherwise parse the printed text layout.")
-    return ("TRANSACTION TABLES DETECTED. You MUST parse pages[*]['tables'] for these rows; "
-            "do not use a text-line date regex for the transactions. Scan every row for the "
-            "header, normalize header whitespace/case, map columns from that header, and parse "
-            "the corresponding cells across every page. Treat date cells as printed values: "
-            "they may be ISO timestamps or contain line breaks.\n" + "\n".join(candidates[:6]))
+ROW = re.compile(
+    r"^(?:[A-Z0-9:.]{1,12}\s+)??"  # a short page artifact before the date
+    r"(\d{1,2}[-/. ](?:\d{1,2}|[A-Za-z]{3})[-/. ]\d{2,4}|\d{4}-\d{2}-\d{2})\s+(.*?)\s*"
+    r"([\d,]+\.\d{2})(?:\s*\(?(Cr|Dr)\b\)?)?\s+(-?[\d,]+\.\d{2}(?:\s*\(?(?:Cr|Dr)\b\)?)?)$", re.I)
+NOT_NARRATION = re.compile(
+    r"^(balance (brought|carried) forward|opening balance|closing balance|total\b|grand total|"
+    r"statement summary|transaction details)|page \d+ (of|/) ?\d+", re.I)
 
 
-def layout_hint(pages):
-    """Show the model table headers and nearby data rows when a parser finds nothing."""
-    parts, n = [], len(pages)
-    for page_index in sorted({0, 1, n - 1} & set(range(n))):
-        page = pages[page_index]
-        for table_index, table in enumerate(page["tables"]):
-            if not table:
+def generic_rows(pages):
+    """Built-in reader for the common layout: a line 'date description amount balance', followed
+    by wrapped description lines. Not bank specific; the validator decides whether it is right."""
+    rows = []
+    for page in pages:
+        current = None  # so page headers never enter a narration
+        for line in page["text"].splitlines():
+            line = line.strip()
+            m = ROW.match(line)
+            if m:
+                day, text, amount, kind, balance = m.groups()
+                current = {"date": day, "narration": text, "cheque": None, "amount": amount,
+                           "balance": balance, "type": kind}
+                rows.append(current)
+            elif NOT_NARRATION.search(line):
+                current = None
+            elif current and line:
+                current["narration"] += " " + line
+    return rows
+
+
+TYPED_END = re.compile(  # 'DEBIT 500.00 11689.30 REF', possibly glued to the narration
+    r"(DEBIT|CREDIT)\s+(-?[\d,]+\.\d{2})\s+(-?[\d,]+\.\d{2})(?:\s+([A-Z0-9/-]+))?$")
+ANY_DATE = re.compile(r"\b\d{2}[-/]\d{2}[-/]\d{4}\b|\b\d{4}-\d{2}-\d{2}(?=T|\b)")
+
+
+def column_header(text):
+    t = text.lower()
+    return ("balance" in t and ("narration" in t or "description" in t or "particulars" in t)
+            and any(w in t for w in ("amount", "debit", "withdrawal")))
+
+
+def typed_rows(pages):
+    """Built-in reader: each transaction spans several lines and ENDS with type, amount, balance."""
+    rows, block = [], []
+    for page in pages:
+        lines = [x.strip() for x in page["text"].splitlines()]
+        start = next((i + 1 for i, x in enumerate(lines) if column_header(x)), 0)
+        for line in lines[start:]:  # a row cut by a page break continues here
+            if not line or re.search(r"\bpage \d+ of \d+", line, re.I):
                 continue
-            header_rows = [i for i, row in enumerate(table)
-                           if any(re.search(r"\b(?:date|narration|amount|balance|type)\b",
-                                            str(cell or ""), re.I) for cell in row)]
-            indices = sorted({i for header in header_rows for i in (header, header + 1)
-                              if i < len(table)})
-            if not indices:
-                indices = list(range(min(2, len(table))))
-            parts.append(
-                f"PAGE {page_index + 1}, TABLE {table_index + 1} "
-                f"({len(table)} rows): " +
-                " ".join(f"row {i}: {table[i]!r}" for i in indices))
-    if not parts:
-        for page_index in sorted({0, 1, n - 1} & set(range(n))):
-            lines = pages[page_index]["text"].splitlines()
-            candidates = [line for line in lines if re.search(
-                r"\d{2}[-/]\d{2}[-/]\d{2,4}|\d{4}-\d{2}-\d{2}", line)]
-            if candidates:
-                parts.append(f"PAGE {page_index + 1} DATE LINES: " + " | ".join(candidates[:4]))
-    return "\n".join(parts)[:3000]
+            m = TYPED_END.search(line)
+            block.append(line[:m.start()] if m else line)
+            if not m:
+                continue
+            text = " ".join(x for x in block if x)
+            block = []
+            day = ANY_DATE.search(text)
+            if not day:
+                continue
+            times = list(re.finditer(r"\b\d{1,2}:\d{2}(?::\d{2})?\s*[ap]m\b", text, re.I))
+            narration = text[times[-1].end():] if times else text[day.end():]
+            rows.append({"date": day[0], "narration": re.sub(r"^\s*OTHERS\b", "", narration).strip(),
+                         "type": m[1], "amount": m[2], "balance": m[3], "cheque": m[4]})
+    return rows
 
 
-def failure_history(log_text, max_entries=4, max_chars=1800):
-    """Keep concise past rejection reasons; the current statement sample provides the layout."""
-    sections = re.split(r"(?=--- attempt \d+:)", log_text)
-    failures = []
-    for section in sections:
-        if not section.startswith("--- attempt "):
+def header_rows(pages):
+    """Built-in reader: ruled tables with a header. Later pages may have no header."""
+    wanted = {"date": ("transaction time", "transaction date", "txn date", "tran date",
+                       "value date", "date"),
+              "narration": ("narration", "description", "particulars"),
+              "type": ("type",), "amount": ("amount",), "debit": ("withdrawal", "debit"),
+              "credit": ("deposit", "credit"), "balance": ("balance",),
+              "cheque": ("reference", "chq", "cheque", "ref no")}
+    rows, cols, width = [], {}, 0
+    for page in pages:
+        for table in page["tables"]:
+            for row in table:
+                cells = [" ".join(str(c or "").split()) for c in row]
+                if column_header(" ".join(cells)):
+                    cols, width = {}, len(cells)
+                    for key, names in wanted.items():
+                        for name in names:  # names are in order of preference
+                            hit = next((i for i, c in enumerate(cells) if name in c.lower()), None)
+                            if hit is not None:
+                                cols[key] = hit
+                                break
+                    continue
+                if not cols or len(cells) != width:
+                    continue
+                get = lambda key: cells[cols[key]] if key in cols else ""
+                day = ANY_DATE.search(get("date").replace(" ", "") if "-" in get("date")[:8]
+                                      else get("date")) or ANY_DATE.search(" ".join(cells))
+                amount, kind = get("amount"), get("type")
+                if not amount:
+                    kind = "DR" if re.search(r"[1-9]", get("debit")) else "CR"
+                    amount = get("debit" if kind == "DR" else "credit")
+                if day and get("balance"):
+                    rows.append({"date": day[0], "narration": get("narration"), "type": kind,
+                                 "amount": amount, "balance": get("balance"),
+                                 "cheque": get("cheque") or None})
+                elif rows and get("narration") and not day and not get("balance"):
+                    rows[-1]["narration"] += " " + get("narration")
+    return rows
+
+
+MONEY = re.compile(r"(?<![\w.,])-?\d[\d,]*\.\d{2}(?![\d.])(?:\s*\(?(?:Cr|Dr)\b\)?)?", re.I)
+LOOSE_DATE = re.compile(
+    r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}([-/. ])(?:\d{1,2}|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+    r"\1(?:\d{4}|\d{2})(?![\d.,]))", re.I)
+
+
+def balance_rows(pages):
+    """Built-in reader for unknown layouts. A transaction line carries at least two money values:
+    the last is the balance, the nearest non-zero one before it is the amount. Column order of
+    the other fields does not matter. The balance arithmetic in the validator is the proof."""
+    lines = []  # (text, starts_a_page)
+    for page in pages:
+        text = [x.strip() for x in page["text"].splitlines() if x.strip()]
+        start = next((i + 1 for i, x in enumerate(text) if column_header(x)), 0)
+        lines += [(x, i == 0) for i, x in enumerate(text[start:])
+                  if not re.search(r"\bpage \d+ (of|/) ?\d+", x, re.I)]
+    anchors = [x for x, _ in lines if len(MONEY.findall(x)) >= 2 and not NOT_NARRATION.search(x)]
+    if not anchors:
+        return []
+    # does the money line open a transaction (narration follows) or close it (narration before)?
+    opens = sum(bool(LOOSE_DATE.search(x[:30])) for x in anchors) > len(anchors) / 2
+    rows, block, current = [], [], None
+    for line, new_page in lines:
+        if new_page and opens:
+            current = None
+        if NOT_NARRATION.search(line):
+            current, block = None, []
             continue
-        report = section.split("Extracted layout:", 1)[0].strip()
-        report = re.sub(r"^--- attempt \d+:.*?---\s*", "", report, count=1, flags=re.S)
-        report = "\n".join(line for line in report.splitlines()
-                           if not line.startswith("RL "))
-        if report and report not in failures:
-            failures.append(report[-600:])
-    return "\n".join(failures[-max_entries:])[-max_chars:]
+        found = list(MONEY.finditer(line))
+        if len(found) >= 2:
+            values = [m[0] for m in found]
+            amount = next((v for v in reversed(values[:-1]) if re.search(r"[1-9]", v)), values[-2])
+            text = " ".join(block + [line]) if not opens else line
+            day = LOOSE_DATE.search(text)
+            block = []
+            if not day:
+                current = None
+                continue
+            marker = re.search(r"\b(DEBIT|CREDIT|DR|CR)\b(?!\))", text, re.I)
+            narration = text
+            for piece in [day[0], *values]:
+                narration = narration.replace(piece, " ", 1)
+            current = {"date": day[0], "narration": " ".join(narration.split()) or line,
+                       "cheque": None, "amount": re.sub(r"(?i)\s*\(?(cr|dr)\)?$", "", amount),
+                       "balance": values[-1], "type": marker[1] if marker else None}
+            if len(values) == 3 and sum(bool(re.search(r"[1-9]", v)) for v in values[:2]) == 1:
+                current["column"] = 0 if re.search(r"[1-9]", values[0]) else 1
+            rows.append(current)
+        elif not opens:
+            block.append(line)
+        elif current:
+            current["narration"] += " " + line
+    learn_columns(rows)
+    return rows
 
 
-RL_ACTIONS = {
-    "empty_parse": (
-        ("parse_detected_transaction_tables",
-         "Use the detected transaction table header and data cells across every page. Derive "
-         "column positions from the header and preserve printed date values."),
-        ("scan_table_headers",
-         "Find the transaction header by scanning every row in every table, then map its "
-         "columns and iterate its data rows across all pages."),
-        ("use_text_layout",
-         "If no transaction table matches, use the page text and identify transaction rows "
-         "from their printed date, amount and balance; do not return an empty result."),
-        ("check_row_mapping",
-         "Compare the sample data row with your field mapping and verify the returned list "
-         "contains dictionaries with date, narration, amount and balance."),
-    ),
-    "forbidden_construct": (
-        ("remove_exception_handling",
-         "Remove every try/except block. Use direct parsing and ordinary conditionals; the "
-         "validator rejects exception handling."),
-        ("write_without_exceptions",
-         "Rewrite the complete parser without try, except or finally anywhere in the file; "
-         "check the finished code against this restriction."),
-    ),
-    "execution_error": (
-        ("fix_reported_exception",
-         "Fix the exact syntax error or traceback shown. Check header names and indexes before "
-         "accessing them; do not hide errors with exception handling."),
-        ("guard_table_shapes",
-         "Guard table and row lengths before indexing, and derive column indexes from the "
-         "actual header instead of assuming columns exist."),
-    ),
-    "validation_error": (
-        ("repair_transaction_mapping",
-         "Use the reported balance change to verify this row's amount, type and balance columns; "
-         "include every transaction in statement order."),
-        ("recover_missing_rows",
-         "Inspect the supplied page context for omitted or merged rows and preserve wrapped "
-         "narrations without dropping transactions."),
-    ),
-    "date_error": (
-        ("normalize_printed_dates",
-         "Use the statement's printed transaction date, normalize whitespace and line breaks, "
-         "and preserve a date format the validator can read."),
-        ("check_date_column",
-         "Inspect the header and sample row to distinguish transaction date from value date, "
-         "timestamp, opening date, or statement date."),
-    ),
-    "balance_error": (
-        ("verify_amount_balance_columns",
-         "Use consecutive balances to verify the selected amount, balance, and debit/credit "
-         "columns; account for printed Dr/Cr markers and transaction ordering."),
-        ("inspect_skipped_transaction_rows",
-         "Inspect the nearby page/table rows for a skipped, duplicated, or merged transaction; "
-         "preserve statement order across pages."),
-    ),
-    "totals_error": (
-        ("inspect_statement_totals_and_rows",
-         "Compare parsed debit/credit rows with the statement totals and counts. Find omitted "
-         "or duplicated transactions across all pages."),
-        ("check_non_transaction_rows",
-         "Check that opening balances, summaries, and footer totals are excluded while every "
-         "dated transaction row is retained."),
-    ),
-    "missing_opening_balance": (
-        ("find_balance_brought_forward",
-         "Search all pages for Opening Balance, Balance Brought Forward, B/F, or equivalent and "
-         "map the printed value into the row sequence. If none is printed, derive row 1's DR/CR "
-         "from the statement's separate Debit/Withdrawal or Credit/Deposit column."),
-        ("derive_first_row_direction",
-         "The validator cannot infer the first row's direction without an opening balance. "
-         "Inspect the table headers and first data row; set type to DR or CR from the populated "
-         "debit/credit column and preserve every transaction."),
-    ),
-}
+def learn_columns(rows):
+    """Two amount columns (one is 0.00): the balance changes show which one is debit."""
+    def number(value):
+        n = float(re.sub(r"[^\d.-]", "", value).rstrip(".") or 0)
+        return -abs(n) if re.search(r"dr", value, re.I) else n
+
+    def fits(order):  # how many rows agree with the previous balance
+        return sum(abs(abs(number(y["balance"]) - number(x["balance"])) - abs(number(y["amount"])))
+                   < 0.01 for x, y in zip(order, order[1:]))
+
+    ordered = rows if fits(rows) >= fits(rows[::-1]) else rows[::-1]
+    seen = {}
+    for before, row in zip(ordered, ordered[1:]):
+        old, new = number(before["balance"]), number(row["balance"])
+        if "column" in row and old != new:
+            seen.setdefault(row["column"], set()).add("CR" if new > old else "DR")
+    for row in rows:
+        kinds = seen.get(row.pop("column", None), ())
+        if len(kinds) == 1 and not row["type"]:
+            row["type"] = next(iter(kinds))
 
 
-def load_policy(path):
-    if not path.exists():
-        return {"version": 3, "q": {}, "visits": {}}
-    policy = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(policy, dict) or not isinstance(policy.get("q"), dict) or not isinstance(
-            policy.get("visits"), dict):
-        raise AgentError(f"Invalid RL policy in {path}; repair or remove this policy file.")
-    # Reward scale changed in v3, so old values cannot be compared fairly.
-    if policy.get("version") != 3:
-        return {"version": 3, "q": {}, "visits": {}}
-    return policy
+# Tried in this order; the first whose rows pass the checks wins. Add new readers at the END,
+# so a statement that already passes keeps giving the same result.
+READERS = (("generic_reader", "generic_rows"), ("typed_reader", "typed_rows"),
+           ("table_reader", "header_rows"),
+           ("balance_reader", "balance_rows"))
 
 
-def save_policy(path, policy):
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(policy, indent=2), encoding="utf-8")
-    temporary.replace(path)
+TYPED_EXAMPLE = r'''import re
+
+END = re.compile(r"(DEBIT|CREDIT)\s+(-?[\d,]+\.\d{2})\s+(-?[\d,]+\.\d{2})(?:\s+(\S+))?$")
+
+def parse(pages):
+    rows, block = [], []          # block keeps its lines even across a page break
+    for page in pages:
+        lines = [x.strip() for x in page["text"].splitlines()]
+        head = next((i + 1 for i, x in enumerate(lines) if "Narration" in x and "Balance" in x), 0)
+        for line in lines[head:]:
+            if not line or re.search(r"Page \d+ of \d+", line):
+                continue
+            m = END.search(line)  # search, not match: it can be glued to the narration
+            block.append(line[:m.start()] if m else line)
+            if not m:
+                continue
+            text, block = " ".join(block), []
+            date = re.search(r"\d{2}/\d{2}/\d{4}", text)
+            times = list(re.finditer(r"\d{1,2}:\d{2}(?::\d{2})?\s*[ap]m", text))
+            if date:
+                narration = text[times[-1].end() if times else date.end():]
+                rows.append({"date": date[0], "narration": re.sub(r"^\s*OTHERS\b", "", narration).strip(),
+                             "cheque": m[4], "amount": m[2], "balance": m[3], "type": m[1]})
+    return rows
+'''
 
 
-def failure_state(errors):
-    message = "\n".join(errors).lower()
-    if "no opening balance in the statement" in message:
-        return "missing_opening_balance"
-    if ("missing or unreadable" in message and
-            re.search(r"\b(?:19|20)\d{2}-\d{2}-\d{2}t", message)):
-        return "date_error"
-    if any(term in message for term in ("previous balance", "change is", "amount=", "type=")):
-        return "balance_error"
-    if any(term in message for term in ("total debits", "total credits", "statement says", "rows, statement says")):
-        return "totals_error"
-    markers = (
-        ("empty_parse", "parse() must return a non-empty list of dicts"),
-        ("forbidden_construct", "remove every try/except"),
-        ("execution_error", "syntax error", "code crashed", "timed out",
-         "longer than 120 seconds"),
-    )
-    matches = []
-    for state, *terms in markers:
-        for marker in terms:
-            position = message.rfind(marker)
-            if position >= 0:
-                matches.append((position, state))
-    return max(matches, key=lambda match: match[0])[1] if matches else "validation_error"
+def table_guidance(pages):
+    typed = sum(1 for p in pages for x in p["text"].splitlines() if TYPED_END.search(x.strip()))
+    if typed >= 2:
+        return (f"DO NOT USE TABLES. {typed} transactions each span several lines and END with "
+                "DEBIT or CREDIT, amount, balance, reference. Do not match a whole transaction "
+                "on one line. This example works for this kind of layout; keep its structure and "
+                "adapt it only where the sample differs:\n```python\n" + TYPED_EXAMPLE + "```")
+    dated = sum(len(dated_lines(p)) for p in pages)
+    in_tables = sum(1 for p in pages for t in p["tables"] for row in t
+                    if row and re.match(r"\s*\d{2}[-/]", str(row[0] or "")))
+    if dated and in_tables < 0.9 * dated:
+        return (f"DO NOT USE TABLES: they contain only {in_tables} of about {dated} transactions. "
+                "Parse page['text'] line by line. A transaction starts at a line beginning with a "
+                "date and ending with amount and balance; the lines after it are its narration. "
+                "Stop appending at balance brought/carried forward, total and page footer lines, "
+                "so page headers and footers never enter a narration.")
+    found = []
+    for p, page in enumerate(pages, 1):
+        for t, table in enumerate(page["tables"], 1):
+            for r, row in enumerate(table):
+                labels = " ".join(str(c or "") for c in row).lower()
+                groups = (("date",), ("amount", "debit", "credit", "withdrawal", "deposit"),
+                          ("balance",), ("narration", "description", "particulars", "remarks"))
+                if sum(any(w in labels for w in g) for g in groups) >= 3:
+                    found.append(f"page {p}, table {t}, header row {r}: {row!r}")
+                    break
+    if found:
+        return "Transaction tables were detected. Parse the tables.\n" + "\n".join(found[:6])
+    return ("No table header was detected. Parse the page text unless the tables clearly hold "
+            "complete transaction columns.")
 
 
-def code_fingerprint(code):
-    """Hash parser structure so whitespace-only rewrites count as repeats."""
+class DropTry(ast.NodeTransformer):
+    def visit_Try(self, node):
+        self.generic_visit(node)
+        return node.body + node.orelse + node.finalbody
+
+
+def without_try(code):
+    """Keep the body of every try block. A real error then shows up as a crash to be fixed."""
     try:
-        normalized = ast.dump(ast.parse(code), include_attributes=False)
+        tree = ast.parse(code)
     except SyntaxError:
-        normalized = "\n".join(line.rstrip() for line in code.splitlines()).strip()
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+        return code
+    if not any(isinstance(n, ast.Try) for n in ast.walk(tree)):
+        return code
+    return ast.unparse(DropTry().visit(tree))
 
 
-def recent_code_fingerprints(source_name, max_bytes=2_000_000, max_entries=256):
-    """Load a bounded tail of earlier parser attempts for this input file."""
-    path = artifact_paths(source_name)["agent_json"]
-    if not path.exists():
-        return {}
-    with path.open("rb") as f:
-        size = f.seek(0, os.SEEK_END)
-        f.seek(max(0, size - max_bytes))
-        data = f.read().decode("utf-8", errors="replace")
-    lines = data.splitlines()
-    if size > max_bytes and lines:
-        lines = lines[1:]
-    found = {}
-    for line in lines[-max_entries * 2:]:
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        code = event.get("generated_code") if isinstance(event, dict) else None
-        if code:
-            fingerprint = code_fingerprint(code)
-            found.pop(fingerprint, None)
-            found[fingerprint] = (event.get("run_id"), event.get("attempt"))
-    while len(found) > max_entries:
-        del found[next(iter(found))]
-    return found
-
-
-def failure_signature(errors):
-    """Reduce a validator failure to a stable signature independent of row values."""
-    if not errors:
-        return "passed"
-    message = errors[0].splitlines()[0].lower()
-    message = re.sub(r"\brow\s+\d+\b", "row #", message)
-    message = re.sub(r"[-+]?\d[\d,]*(?:\.\d+)?", "#", message)
-    return f"{failure_state(errors)}:{' '.join(message.split())[:180]}"
-
-
-def choose_rl_action(policy, state, tried=None):
-    """Use an upper-confidence bandit score to balance exploration and reward."""
-    actions = RL_ACTIONS[state]
-    q_values = policy["q"].setdefault(state, {})
-    visits = policy["visits"].setdefault(state, {})
-    tried = tried or set()
-    candidates = [(name, _) for name, _ in actions if name not in tried]
-    if not candidates:
-        candidates = list(actions)
-    total = sum(visits.get(name, 0) for name, _ in actions)
-    for name, _ in candidates:
-        if visits.get(name, 0) == 0:
-            return name
-    return max((name for name, _ in candidates), key=lambda name:
-               q_values.get(name, 0.0) + (2 * (total + 1) / visits[name]) ** 0.5)
-
-
-def update_rl_policy(policy, state, action, reward):
-    q_values = policy["q"].setdefault(state, {})
-    visits = policy["visits"].setdefault(state, {})
-    count = visits.get(action, 0)
-    old_value = q_values.get(action, 0.0)
-    q_values[action] = old_value + (reward - old_value) / (count + 1)
-    visits[action] = count + 1
-    return q_values[action], visits[action]
-
-
-def attempt_reward(errors, rows, facts):
-    """Score validator progress: success, partial extraction, then failure stage."""
-    if not errors:
-        return 1.0, "passed"
-    expected = facts.get("debit_count", 0) + facts.get("credit_count", 0)
-    if rows:
-        coverage = min(len(rows) / expected, 1.0) if expected else 0.5
-        return round(0.2 + 0.75 * coverage, 3), "partial_rows"
-    state = failure_state(errors)
-    stage_rewards = {"empty_parse": -0.6, "forbidden_construct": -0.3,
-                     "execution_error": -0.2, "date_error": 0.0,
-                     "balance_error": 0.1, "totals_error": 0.1,
-                     "validation_error": 0.0, "missing_opening_balance": 0.0}
-    return stage_rewards.get(state, -0.2), state
-
-
-def record_rl_event(folder, bank, state, action, reward, value, visits, attempt,
-                    row_count, outcome):
-    """Store privacy-conscious cross-bank bandit feedback for later analysis."""
-    event = {"bank": bank, "state": state, "action": action, "reward": reward,
-             "q": round(value, 4), "visits": visits, "attempt": attempt,
-             "accepted_rows": row_count, "outcome": outcome}
-    with (folder / "agent_rl_events.jsonl").open("a", encoding="utf-8") as f:
-        f.write(json.dumps(event, ensure_ascii=False) + "\n")
-
-
-def rl_instruction(state, action):
-    return next(instruction for name, instruction in RL_ACTIONS[state] if name == action)
-
-
-def ask_llm(messages, max_tokens, api_key, temperature=0.2):
-    base = LLM_BASE_URL.rstrip("/")
-    base = base if base.endswith("/v1") else base + "/v1"
-    r = requests.post(f"{base}/chat/completions", timeout=900,
-                      headers={"Authorization": f"Bearer {api_key}"},
-                      json={"model": LLM_MODEL, "messages": messages, "temperature": temperature,
-                            "max_tokens": max_tokens,
-                            "chat_template_kwargs": {"enable_thinking": THINKING}})
-    if r.status_code != 200:
-        raise AgentError(f"vLLM error {r.status_code}: {r.text[:500]}")
-    raw_reply = r.json()["choices"][0]["message"]["content"] or ""
-    usable_reply = re.sub(r"^.*?</think>", "", raw_reply, flags=re.S)
-    return usable_reply, raw_reply
-
-
-def get_code(reply):
-    blocks = re.findall(r"```(?:python)?\s*\n(.*?)```", reply, re.S)
-    return max(blocks, key=len) if blocks else reply
+def rule_errors(code):
+    """Enforce the prompt's hard rules before running anything."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as e:
+        return [f"Syntax error on line {e.lineno}: {e.msg}. Keep the file short and complete."]
+    banned = {"open", "exec", "eval", "compile", "__import__", "globals", "getattr", "input"}
+    problems = []
+    for n in ast.walk(tree):
+        line = getattr(n, "lineno", 0)
+        if isinstance(n, ast.Try):
+            problems.append(f"line {line}: try/except is forbidden")
+        elif isinstance(n, ast.Import) and any(a.name != "re" for a in n.names):
+            problems.append(f"line {line}: only `import re` is allowed")
+        elif isinstance(n, ast.ImportFrom) and n.module != "re":
+            problems.append(f"line {line}: only `import re` is allowed")
+        elif isinstance(n, ast.Name) and (n.id in banned or n.id.startswith("__")):
+            problems.append(f"line {line}: `{n.id}` is forbidden")
+        elif isinstance(n, ast.Attribute) and n.attr.startswith("__"):
+            problems.append(f"line {line}: dunder access is forbidden")
+    if not any(isinstance(n, ast.FunctionDef) and n.name == "parse" for n in tree.body):
+        problems.append("the file must define parse(pages)")
+    return problems[:5]
 
 
 RUNNER = """
@@ -555,52 +529,165 @@ print("<<<JSON>>>" + json.dumps(rows))
 """
 
 
-def check(path, pages_file, pages, facts, bank, code):
-    """Run one pattern. Return (transactions, errors, warnings)."""
-    try:
-        tree = ast.parse(Path(path).read_text(encoding="utf-8"))
-    except SyntaxError as e:
-        return [], [f"Syntax error on line {e.lineno}: {e.msg}. Keep the file short and complete."], []
-    try_nodes = [n for n in ast.walk(tree) if isinstance(n, ast.Try)]
-    if try_nodes:
-        lines = ", ".join(str(n.lineno) for n in try_nodes)
-        return [], [f"Forbidden try/except construct at line(s) {lines}. Remove every "
-                    "try/except block and rewrite the complete parser without exception "
-                    "handling; keep its table extraction logic and return transaction rows."], []
+def check(path, pages_file, pages, facts, bank, ifsc):
+    """Run one pattern. Return (transactions, errors, warnings, failure_kind)."""
+    code = Path(path).read_text(encoding="utf-8")
+    problems = rule_errors(code)
+    if problems:
+        return [], ["Hard rules broken: " + "; ".join(problems)], [], "rules"
     # separate process, time limit, no inherited secrets (this is NOT a full sandbox)
     env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "SYSTEMROOT", "LANG")}
     env["PYTHONIOENCODING"] = "utf-8"
     try:
         p = subprocess.run([sys.executable, "-B", "-c", RUNNER, str(path), str(pages_file)],
-                           capture_output=True, text=True, encoding="utf-8", timeout=120, env=env)
+                           capture_output=True, text=True, encoding="utf-8", timeout=60, env=env)
     except subprocess.TimeoutExpired:
-        return [], ["The code ran longer than 120 seconds."], []
+        return [], ["The code ran longer than 60 seconds."], [], "crash"
     if p.returncode != 0 or "<<<JSON>>>" not in p.stdout:
-        return [], ["The code crashed:\n" + p.stderr[-2000:]], []
+        return [], ["The code crashed:\n" + p.stderr[-1500:]], [], "crash"
     rows = json.loads(p.stdout.rsplit("<<<JSON>>>", 1)[1])
-    txns, errors, warnings = build(rows, pages, facts, f"{bank} Bank", code)
-    if errors and errors[0] == "parse() must return a non-empty list of dicts.":
-        errors[0] += "\nThe parser found no usable transactions. Extracted layout:\n" + layout_hint(pages)
-    return txns, errors, warnings
+    txns, errors, warnings = build(rows, pages, facts, f"{bank} Bank", ifsc)
+    if rows and isinstance(rows, list) and all(isinstance(r, dict) for r in rows):
+        if any(len(str(r.get("balance"))) >= 6 and str(r.get("balance")) in code for r in rows):
+            return [], ["Hard rules broken: statement values are hard-coded in the file."], [], "rules"
+    if not errors:
+        return txns, errors, warnings, None
+    message = errors[0]
+    if message.startswith("parse() must"):
+        kind = "empty"
+    elif "missing or unreadable" in message:
+        kind = "fields"
+    elif "No opening balance" in message:
+        kind = "opening"
+    elif "previous balance" in message:
+        kind = "balance"
+    else:
+        kind = "totals"
+    return txns, errors, warnings, kind
+
+
+def ask_llm(messages, max_tokens, api_key, temperature, deadline):
+    """Return (reply, truncated). Retry only temporary server/network failures."""
+    base = LLM_BASE_URL.rstrip("/")
+    base = base if base.endswith("/v1") else base + "/v1"
+    for tries in range(1, 4):
+        try:
+            r = requests.post(
+                f"{base}/chat/completions", headers={"Authorization": f"Bearer {api_key}"},
+                timeout=(10, max(30, min(600, deadline - time.monotonic()))),
+                json={"model": LLM_MODEL, "messages": messages, "temperature": temperature,
+                      "max_tokens": max_tokens,
+                      "chat_template_kwargs": {"enable_thinking": THINKING}})
+            if r.status_code == 200:
+                choice = r.json()["choices"][0]
+                text = choice["message"]["content"] or ""
+                return (re.sub(r"^.*?</think>", "", text, flags=re.S),
+                        choice.get("finish_reason") == "length")
+            if r.status_code < 500 and r.status_code != 429:  # our mistake: retrying cannot help
+                raise AgentError(f"vLLM error {r.status_code}: {r.text[:500]}")
+            problem = AgentError(f"vLLM error {r.status_code}: {r.text[:500]}")
+        except (requests.ConnectionError, requests.Timeout) as e:
+            problem = e
+        if tries == 3 or time.monotonic() >= deadline:
+            raise problem
+        time.sleep(2 ** tries)
+
+
+def get_code(reply):
+    blocks = re.findall(r"```(?:python)?\s*\n(.*?)```", reply, re.S)
+    return max(blocks, key=len) if blocks else reply
+
+
+def fingerprint(code):
+    """Whitespace and comment changes count as the same code."""
+    try:
+        code = ast.dump(ast.parse(code))
+    except SyntaxError:
+        code = code.strip()
+    return hashlib.sha256(code.encode()).hexdigest()
+
+
+def generate_pattern(source_name, pages, facts, bank, ifsc, pages_file, draft, api_key,
+                     max_tokens):
+    """Bounded write -> check -> repair loop. Return (txns, warnings) and leave code in draft."""
+    deadline = time.monotonic() + MAX_SECONDS
+    start = [{"role": "system", "content": SYSTEM},
+             {"role": "user", "content": f"Write parse(pages) for this statement.\n\n"
+              f"{table_guidance(pages)}\n\nStatement sample:\n{sample(pages)}"}]
+    best = None  # {"code", "rows", "report", "kind"}: code and ITS OWN errors stay together
+    seen, stall, duplicate = set(), 0, False
+
+    if draft.exists():  # resume earlier work instead of starting from zero
+        txns, errors, warnings, kind = check(draft, pages_file, pages, facts, bank, ifsc)
+        if not errors:
+            return txns, warnings
+    if draft.exists() and txns:
+        code = draft.read_text(encoding="utf-8")
+        seen.add(fingerprint(code))
+        best = {"code": code, "rows": len(txns), "report": "\n".join(errors)[:2500], "kind": kind}
+
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        if time.monotonic() >= deadline or stall >= MAX_STALL:
+            break
+        messages = start
+        if best:
+            feedback = (f"{best['rows']} rows passed, then it failed:\n{best['report']}\n\n"
+                        f"What to check: {HINTS[best['kind']]}")
+            if duplicate or stall >= 2:  # stuck: drop the old code so the model is not anchored
+                messages = start + [{"role": "user", "content":
+                    f"Earlier parsers failed like this:\n{feedback}\n\nWrite a new parser with a "
+                    "different way of finding rows (tables vs text, or a different row boundary)."}]
+            else:
+                messages = start + [
+                    {"role": "assistant", "content": f"```python\n{best['code']}\n```"},
+                    {"role": "user", "content": feedback + "\n\nReply with the complete fixed file."}]
+        print(f"{bank}: attempt {attempt}/{MAX_ATTEMPTS}")
+        temperature = min(0.1 + 0.2 * stall, 0.8)  # precise first, more varied only when stuck
+        reply, truncated = ask_llm(messages, max_tokens, api_key, temperature, deadline)
+        code = without_try(get_code(reply))
+        if truncated:
+            max_tokens = min(max_tokens * 2, 12000)
+            stall += 1
+            append_file_log(source_name, f"attempt {attempt}: reply cut off; raising max_tokens")
+            continue
+        duplicate = fingerprint(code) in seen
+        if duplicate:  # already known to fail: do not run it again
+            stall += 1
+            append_file_log(source_name, f"attempt {attempt}: duplicate code, not re-run")
+            continue
+        seen.add(fingerprint(code))
+        draft.write_text(code, encoding="utf-8")
+        txns, errors, warnings, kind = check(draft, pages_file, pages, facts, bank, ifsc)
+        report = "\n".join(errors[:5])[:2500]
+        append_agent_event(source_name, {"event": "attempt", "attempt": attempt,
+                                         "generated_code": code, "accepted_rows": len(txns),
+                                         "failure_kind": kind, "validation_errors": errors})
+        if not errors:
+            return txns, warnings
+        append_file_log(source_name, f"attempt {attempt}: {len(txns)} rows, {kind}\n{report}")
+        improved = best is None or len(txns) > best["rows"]
+        stall = 0 if improved else stall + 1
+        if best is None or len(txns) >= best["rows"]:  # on a tie, keep the newer report
+            best = {"code": code, "rows": len(txns), "report": report, "kind": kind}
+        draft.write_text(best["code"], encoding="utf-8")
+
+    detail = f"best {best['rows']} rows; last problem: {best['report'][:300]}" if best else \
+        "the model returned no runnable code"
+    raise AgentError(f"no parser passed within the budget ({detail}). Draft kept: {draft.name}")
 
 
 def extract_statement(pdf, bank="", password=None, api_key="EMPTY", max_tokens=None,
-                     source_name=None):
+                      source_name=None):
     """Return (data, warnings, pattern_name)."""
     source_name = source_name or Path(pdf).name
-    run_log = append_file_log(
-        source_name, f"\n--- run started {datetime.now(timezone.utc).isoformat()} ---")
-    migrate_legacy_agent_attempts(source_name)
-    run_id = datetime.now(timezone.utc).isoformat()
-    append_agent_event(source_name, {"event": "run_started", "run_id": run_id,
-                                    "source_pdf": source_name,
-                                    "started_at": datetime.now(timezone.utc).isoformat()})
+    append_file_log(source_name, f"\n--- run started {now()} ---")
+    append_agent_event(source_name, {"event": "run_started", "source_pdf": source_name,
+                                     "started_at": now()})
     save_run_artifacts(source_name, "running")
-    max_tokens = max_tokens or (8000 if THINKING else 3000)
     pages = read_pdf(pdf, password)
     if not any(p["text"].strip() for p in pages):
         raise AgentError("the PDF has no text (scanned image); OCR is not supported")
-    name, code = detect_bank(pages, bank)
+    name, ifsc = detect_bank(pages, bank)
     slug = name.lower()
     facts = pdf_facts(pages)
     folder = ROOT / "patterns"
@@ -609,187 +696,43 @@ def extract_statement(pdf, bank="", password=None, api_key="EMPTY", max_tokens=N
     with tempfile.TemporaryDirectory() as tmp:
         pages_file = Path(tmp) / "pages.json"
         pages_file.write_text(json.dumps(pages), encoding="utf-8")
-
-        number = re.compile(rf"{slug}_pattern_(\d+)\.py")
+        number = re.compile(rf"{re.escape(slug)}_pattern_(\d+)\.py")
         saved = sorted((int(m[1]), p) for p in folder.iterdir() if (m := number.fullmatch(p.name)))
         txns, pattern, warnings = None, None, []
         for _, path in saved:
-            rows, errors, warn = check(path, pages_file, pages, facts, name, code)
+            rows, errors, warn, _kind = check(path, pages_file, pages, facts, name, ifsc)
             if not errors:
                 txns, pattern, warnings = rows, path.name, warn
                 print(f"Reused {path.name}")
-                append_file_log(source_name, f"Reused pattern: {path.name}; rows={len(rows)}")
                 break
-
-        if txns is None:  # no saved pattern fits: ask the model for a new one
-            final = folder / f"{slug}_pattern_{saved[-1][0] + 1 if saved else 1}.py"
-            draft = folder / f"{slug}_draft.py"
-            log = run_log
-            # This policy is shared across banks: the strategy is generic even though
-            # each bank's generated parser remains a separate pattern file.
-            policy_path = folder / "agent_rl_policy.json"
-            policy = load_policy(policy_path)
-            previous_failures = failure_history(
-                log.read_text(encoding="utf-8") if log.exists() else "")
-            with log.open("a", encoding="utf-8") as f:
-                f.write("\n--- new extraction run ---\n")
-            if previous_failures:
-                learning = (
-                    "\n\nPrior parser failures recorded for this bank (use as debugging clues "
-                    "only when they match this statement; do not repeat rejected approaches):\n"
-                    + previous_failures)
+        if txns is None:  # Qwen writes the pattern
+            draft = folder / f"{slug}_draft_{artifact_paths(source_name)['stem']}.py"
+            try:
+                txns, warnings = generate_pattern(
+                    source_name, pages, facts, name, ifsc, pages_file, draft, api_key,
+                    max_tokens or (8000 if THINKING else 3000))
+            except (AgentError, requests.RequestException) as e:
+                for label, reader in READERS:  # backup: JSON only, no pattern file
+                    rows, errors, warn = build(globals()[reader](pages), pages, facts,
+                                               f"{name} Bank", ifsc)
+                    if not errors:
+                        txns, pattern, warnings = rows, label, warn
+                        break
+                if txns is None:
+                    raise
+                append_file_log(source_name, f"no pattern generated: {e}")
+                print(f"No pattern generated: {str(e)[:200]}")
+                print(f"Read with the built-in {pattern} (no pattern file written)")
             else:
-                learning = ""
-            pending_action = None
-            tried_actions = {}
-            if previous_failures:
-                state = failure_state([previous_failures])
-                action = choose_rl_action(policy, state, tried_actions.setdefault(state, set()))
-                tried_actions[state].add(action)
-                pending_action = (state, action)
-                learning += (f"\n\nRL correction strategy ({action}): "
-                             f"{rl_instruction(state, action)}")
-                with log.open("a", encoding="utf-8") as f:
-                    f.write(f"RL state={state} selected_action={action} source=prior_log\n")
-            layout_guidance = transaction_table_guidance(pages)
-            start = [{"role": "system", "content": SYSTEM},
-                     {"role": "user", "content":
-                      f"Write parse(pages) for this statement.\n\n"
-                      f"Layout-specific extraction guidance:\n{layout_guidance}\n\n"
-                      f"Statement sample:\n{sample(pages)}{learning}"}]
-            messages, errors = start, []
-            attempt_history = []
-            seen_code = recent_code_fingerprints(source_name)
-            failure_counts = {}
-            prompted_failures = set()
-            best_code, best_rows, best_errors, best_attempt = None, 0, [], None
-            attempt = 0
-            while True:
-                attempt += 1
-                print(f"{slug}: attempt {attempt} (no limit), model is writing code...")
-                reply, raw_reply = ask_llm(
-                    messages, max_tokens, api_key, (0.2, 0.4, 0.6, 0.8)[(attempt - 1) % 4])
-                generated_code = get_code(reply)
-                fingerprint = code_fingerprint(generated_code)
-                repeated_from = seen_code.get(fingerprint)
-                if repeated_from is not None:
-                    rows, warn = [], []
-                    prior_run, prior_attempt = repeated_from
-                    prior_location = (f"attempt {prior_attempt} in this run" if prior_run == run_id
-                                      else f"attempt {prior_attempt} from an earlier run")
-                    errors = [f"Parser code is structurally unchanged from {prior_location}; "
-                              "that version already failed. Produce a structurally different parser."]
-                else:
-                    seen_code[fingerprint] = (run_id, attempt)
-                    while len(seen_code) > 256:
-                        del seen_code[next(iter(seen_code))]
-                    draft.write_text(generated_code, encoding="utf-8")
-                    rows, errors, warn = check(draft, pages_file, pages, facts, name, code)
-                signature = failure_signature(errors)
-                failure_counts[signature] = failure_counts.get(signature, 0) + 1
-                if len(failure_counts) > 128:
-                    del failure_counts[next(iter(failure_counts))]
-                same_failure_count = failure_counts[signature]
-                is_best = False
-                if not errors or len(rows) > best_rows:
-                    best_code, best_rows, best_errors, best_attempt = (
-                        generated_code, len(rows), errors[:], attempt)
-                    is_best = True
-                if best_code:
-                    draft.write_text(best_code, encoding="utf-8")
-                append_agent_event(source_name, {
-                    "event": "attempt", "attempt": attempt,
-                    "run_id": run_id,
-                    "failure_state": pending_action[0] if pending_action else None,
-                    "strategy": pending_action[1] if pending_action else None,
-                    "code_repeated_from": repeated_from,
-                    "failure_signature": signature,
-                    "failure_occurrences": same_failure_count,
-                    "model_response": raw_reply, "generated_code": generated_code,
-                    "accepted_rows": len(rows), "best_so_far": is_best,
-                    "best_rows_so_far": best_rows,
-                    "validation_errors": errors, "warnings": warn})
-                if pending_action:
-                    prior_state, prior_action = pending_action
-                    reward, outcome = attempt_reward(errors, rows, facts)
-                    value, visits = update_rl_policy(policy, prior_state, prior_action, reward)
-                    save_policy(policy_path, policy)
-                    record_rl_event(folder, slug, prior_state, prior_action, reward,
-                                    value, visits, attempt, len(rows), outcome)
-                    with log.open("a", encoding="utf-8") as f:
-                        f.write(f"RL state={prior_state} action={prior_action} outcome={outcome} "
-                                f"reward={reward:.2f} q={value:.2f} visits={visits}\n")
-                    pending_action = None
-                if not errors:
-                    draft.replace(final)
-                    txns, pattern, warnings = rows, final.name, warn
-                    print(f"Saved {final.name}")
-                    break
-                report = "\n".join(errors[:5])[:3000]
-                with log.open("a", encoding="utf-8") as f:
-                    f.write(f"--- attempt {attempt}: {len(rows)} rows accepted ---\n{report}\n")
-                if repeated_from is not None:
-                    print(f"Attempt {attempt}: parser duplicated {prior_location}; forcing a redesign.")
-                elif same_failure_count >= 2:
-                    print(f"Attempt {attempt}: same failure repeated {same_failure_count} times; forcing a redesign.")
-                else:
-                    print(report[:800])
-                concise_report = report.split("Extracted layout:", 1)[0].strip()
-                if concise_report and signature not in prompted_failures:
-                    prompted_failures.add(signature)
-                    if len(prompted_failures) > 128:
-                        prompted_failures.pop()
-                    attempt_history.append(concise_report[-600:])
-                    attempt_history = attempt_history[-6:]
-                if rows:
-                    failure = f"{len(rows)} rows were accepted, then validation failed:\n{report}"
-                elif errors and errors[0].startswith("parse() must return"):
-                    failure = ("parse(pages) returned no usable transaction rows. Inspect the "
-                               f"extracted layout below and rewrite the parser:\n{report}")
-                else:
-                    failure = ("No transaction rows passed validation. Fix the reported row issue "
-                               f"and rewrite the parser:\n{report}")
-                if repeated_from is not None or same_failure_count >= 2:
-                    redesign = (
-                        f"STRUCTURAL REDESIGN REQUIRED: this failure has occurred "
-                        f"{same_failure_count} times. Do not repeat the same parser structure or "
-                        "make another cosmetic edit. Re-read the statement sample, identify why "
-                        "the current extraction source misses rows, and write a materially different "
-                        "minimal parser. Preserve any rows from the best attempt."
-                    )
-                    if "NO USABLE TABLE HEADERS" in layout_guidance:
-                        redesign += (" The tables are headerless fragments; use page text as the "
-                                     "complete source and scan every page for dated transaction "
-                                     "lines, including lines with a short page-artifact prefix.")
-                    failure = redesign + "\n\nLatest validator report:\n" + report
-                if best_code and generated_code != best_code:
-                    failure += (f"\n\nYour current attempt accepted {len(rows)} rows. Earlier, "
-                                f"attempt {best_attempt} accepted {best_rows} rows before failing. "
-                                "Start from that better parser, keep its accepted rows, and fix only "
-                                "the new validation issue. Do not return from inside the page loop; "
-                                "process every page.")
-                state = failure_state(errors)
-                tried_for_state = tried_actions.setdefault(state, set())
-                action = choose_rl_action(policy, state, tried_for_state)
-                tried_for_state.add(action)
-                pending_action = (state, action)
-                instruction = rl_instruction(state, action)
-                with log.open("a", encoding="utf-8") as f:
-                    f.write(f"RL state={state} selected_action={action}\n")
-                earlier_attempts = attempt_history[:-1][-3:]
-                if earlier_attempts:
-                    failure = ("Earlier rejected attempts in this run:\n- " +
-                               "\n- ".join(earlier_attempts) + "\n\n" + failure)
-                failure += f"\n\nRL correction strategy ({action}): {instruction}"
-                messages = start + [
-                    {"role": "assistant", "content": f"```python\n{best_code or generated_code}```"},
-                    {"role": "user", "content": failure +
-                                                "\n\nFix the parser and reply with the complete file."}]
+                final = folder / f"{slug}_pattern_{saved[-1][0] + 1 if saved else 1}.py"
+                draft.replace(final)
+                pattern = final.name
+                print(f"Saved {final}")
+
     append_file_log(source_name, f"PASS pattern={pattern}; rows={len(txns)}")
     data = {"xnsTransactions": txns}
     append_agent_event(source_name, {"event": "run_passed", "pattern": pattern,
-                                    "transaction_count": len(txns),
-                                    "finished_at": datetime.now(timezone.utc).isoformat()})
+                                     "transaction_count": len(txns), "finished_at": now()})
     save_run_artifacts(source_name, "passed", data, warnings, pattern)
     return data, warnings, pattern
 
@@ -805,40 +748,27 @@ def main():
         ap.error(f"no PDFs found in {PDF_DIR}; add PDFs there or pass a PDF path")
     exit_code = 0
     for pdf in inputs:
-        source_name = pdf.name
         try:
             data, warnings, pattern = extract_statement(
                 pdf, args.bank, args.password, os.getenv("LLM_API_KEY", "EMPTY"),
-                source_name=source_name)
+                source_name=pdf.name)
         except KeyboardInterrupt:
-            message = "Stopped by user; the best generated draft is kept in patterns/."
-            append_file_log(source_name, message)
-            append_agent_event(source_name, {"event": "run_stopped", "reason": "keyboard_interrupt",
-                                             "finished_at": datetime.now(timezone.utc).isoformat()})
-            save_run_artifacts(source_name, "stopped", error=message)
-            print(f"STOPPED ({pdf.name}): {message}")
+            save_run_artifacts(pdf.name, "stopped", error="Stopped by user; draft kept.")
+            print("STOPPED; the best draft is kept in patterns/.")
             return 130
-        except (AgentError, requests.RequestException) as e:
-            append_file_log(source_name, f"FAILED: {e}")
-            append_agent_event(source_name, {"event": "run_failed", "error": str(e),
-                                             "finished_at": datetime.now(timezone.utc).isoformat()})
-            save_run_artifacts(source_name, "failed", error=str(e))
-            print(f"FAILED ({pdf.name}): {e}")
+        except Exception as e:  # one bad PDF must not stop the batch
+            message = f"{type(e).__name__}: {e}"
+            append_file_log(pdf.name, f"FAILED: {message}")
+            append_agent_event(pdf.name, {"event": "run_failed", "error": message,
+                                          "finished_at": now()})
+            save_run_artifacts(pdf.name, "failed", error=message)
+            print(f"FAILED ({pdf.name}): {message}")
             exit_code = 1
             continue
-        except Exception as e:
-            append_file_log(source_name, f"FAILED ({type(e).__name__}): {e}")
-            append_agent_event(source_name, {"event": "run_failed",
-                                             "error": f"{type(e).__name__}: {e}",
-                                             "finished_at": datetime.now(timezone.utc).isoformat()})
-            save_run_artifacts(source_name, "failed", error=f"{type(e).__name__}: {e}")
-            print(f"FAILED ({pdf.name}): {type(e).__name__}: {e}")
-            exit_code = 1
-            continue
-        paths = save_run_artifacts(source_name, "passed", data, warnings, pattern)
         for warning in warnings:
             print("WARNING:", warning)
-        print(f"PASS ({pattern}): {len(data['xnsTransactions'])} transactions -> {paths['json']}")
+        print(f"PASS ({pattern}): {len(data['xnsTransactions'])} transactions -> "
+              f"{artifact_paths(pdf.name)['json']}")
     return exit_code
 
 

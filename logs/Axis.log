@@ -1,0 +1,22 @@
+
+--- run started 2026-12-12T19:31:42.501245+00:00 ---
+attempt 1: 0 rows, empty
+parse() must return a non-empty list of dicts.
+attempt 2: 0 rows, empty
+parse() must return a non-empty list of dicts.
+attempt 3: 0 rows, empty
+parse() must return a non-empty list of dicts.
+attempt 4: 0 rows, crash
+The code crashed:
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+  File "D:\qanat_agent\bank_agent_port9696\patterns\axis_draft_Axis.py", line 29, in parse
+    narr = parts[1].split('To')[0].strip() + ' ' + parts[1].split('To')[1].strip()
+                                                   ~~~~~~~~~~~~~~~~~~~~^^^
+IndexError: list index out of range
+attempt 5: 0 rows, empty
+parse() must return a non-empty list of dicts.
+attempt 6: 0 rows, empty
+parse() must return a non-empty list of dicts.
+no pattern generated: no parser passed within the budget (best 0 rows; last problem: parse() must return a non-empty list of dicts.). Draft kept: axis_draft_Axis.py
+PASS pattern=table_reader; rows=137

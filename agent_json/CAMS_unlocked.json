@@ -1,0 +1,13 @@
+{
+  "source_pdf": "CAMS_unlocked.pdf",
+  "status": "passed",
+  "updated_at": "2026-12-12T19:31:00.707002+00:00",
+  "pattern": "hdfc_pattern_1.py",
+  "transaction_count": 880,
+  "warnings": [
+    "The statement prints no totals or closing balance, so missing rows at the very end cannot be detected."
+  ],
+  "output_json": "output\\json\\CAMS_unlocked.json",
+  "log_file": "logs\\CAMS_unlocked.log",
+  "raw_attempts": "agent_json\\CAMS_unlocked.jsonl"
+}

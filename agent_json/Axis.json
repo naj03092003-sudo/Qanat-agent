@@ -1,0 +1,11 @@
+{
+  "source_pdf": "Axis.pdf",
+  "status": "passed",
+  "updated_at": "2026-12-12T19:32:24.959189+00:00",
+  "pattern": "table_reader",
+  "transaction_count": 137,
+  "warnings": [],
+  "output_json": "output\\json\\Axis.json",
+  "log_file": "logs\\Axis.log",
+  "raw_attempts": "agent_json\\Axis.jsonl"
+}

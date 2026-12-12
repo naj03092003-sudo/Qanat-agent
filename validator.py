@@ -18,7 +18,10 @@ def money(value):
 
 
 def date(value):
+    """Accept the date as printed, including a trailing time or a line break inside it."""
     s = " ".join(str(value or "").split())
+    s = re.sub(r"(?<=[-/.])\s+|\s+(?=[-/.])", "", s)
+    s = re.sub(r"(?:T|\s+)\d{1,2}:\d{2}.*$", "", s)
     for fmt in DATE_FORMATS:
         try:
             return datetime.strptime(s, fmt)
@@ -43,7 +46,13 @@ def pdf_facts(pages):
     find("opening", rf"balance\s+brought\s+forward\s*:?\s*{currency}{side}")
     find("opening", rf"\bB/F\s+{side}")
     find("closing", rf"closing\s+balance\s*:?\s*{currency}{side}")
-    find("closing", rf"balance\s+carried\s+forward\s*:?\s*{currency}{side}")
+    total = re.search(rf"total\s+balance\s+carried\s+forward(?:\s+in\s+[A-Z]{{3}})?\s*:?\s*"
+                      rf"({NUM})\s+({NUM})\s+({NUM})", text, re.I)
+    if total:  # total withdrawals, total deposits, final balance
+        facts["debit"], facts["credit"], facts["closing"] = map(money, total.groups())
+    carried = re.findall(rf"balance\s+carried\s+forward\s*:?\s*{currency}{side}", text, re.I)
+    if carried and "closing" not in facts:  # every page prints one: the last is the closing
+        facts["closing"] = money("".join(carried[-1]))
     for key, word in (("debit", "(?:Withdrawal|Debit)"), ("credit", "(?:Deposit|Credit)")):
         find(key, rf"Total {word}(?:\s+Amount)?\s*:?\s*({NUM})")
         m = re.search(rf"{word} Count\s*:?\s*(\d+)", text, re.I)
@@ -66,30 +75,37 @@ def context(pages, balance_text):
     lines = "\n".join(p["text"] for p in pages).splitlines()
     for i, line in enumerate(lines):
         if balance_text and balance_text in line:
-            return "\n".join(lines[max(0, i - 10):i + 13])
+            return "\n".join(lines[max(0, i - 6):i + 8])
     return ""
 
 
 def build(rows, pages, facts, bank_name, bank_code):
     """Return (transactions, errors, warnings). No errors means the pattern passed."""
-    errors, warnings, txns = [], [], []
     if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
         return [], ["parse() must return a non-empty list of dicts."], []
     first, last = date(rows[0].get("date")), date(rows[-1].get("date"))
     if first and last and first > last:  # newest-first statement
         rows = rows[::-1]
+    result = _check(rows, pages, facts, bank_name, bank_code)
+    if result[1] and first and first == last:  # one-day statement: order may be newest-first
+        other = _check(rows[::-1], pages, facts, bank_name, bank_code)
+        if not other[1]:
+            return other
+    return result
 
+
+def _check(rows, pages, facts, bank_name, bank_code):
+    errors, warnings, txns = [], [], []
     previous, previous_text = facts.get("opening"), None
     for i, r in enumerate(rows, 1):
         when, amount, balance = date(r.get("date")), money(r.get("amount")), money(r.get("balance"))
         narration = " ".join(str(r.get("narration") or "").split())
         if not when or amount is None or balance is None or not narration:
             errors.append(f"Row {i}: date, narration, amount or balance is missing or unreadable: {r}")
-            if len(errors) >= 5:
-                break
-            continue
+            break  # later rows cannot be chained past a bad one
         amount = abs(amount)
-        kind = str(r.get("type") or "").strip().upper()[:2]
+        kind = str(r.get("type") or "").strip().upper().rstrip(".")
+        kind = {"DEBIT": "DR", "CREDIT": "CR", "DR": "DR", "CR": "CR"}.get(kind, "")
         if previous is None:
             if kind not in ("DR", "CR"):
                 errors.append("No opening balance in the statement, so row 1 needs type 'DR' or 'CR'.")
@@ -97,11 +113,12 @@ def build(rows, pages, facts, bank_name, bank_code):
             change = amount if kind == "CR" else -amount
         else:
             change = round(balance - previous, 2)
-            if abs(abs(change) - amount) > 0.01 or (kind in ("DR", "CR") and (kind == "CR") != (change > 0)):
+            if abs(abs(change) - amount) > 0.01 or (
+                    kind in ("DR", "CR") and (kind == "CR") != (change > 0)):
                 errors.append(
                     f"Row {i}: previous balance {previous}, this balance {balance}, so the change is "
                     f"{change}, but amount={amount} type={kind or None}. A row was skipped or a column "
-                    f"is wrong. Row you returned: {r}\nNearby statement text around the row:\n"
+                    f"is wrong. Row you returned: {r}\nNearby statement text:\n"
                     f"{context(pages, previous_text or str(r.get('balance')))}")
                 break
         previous, previous_text = balance, str(r.get("balance"))

@@ -1,0 +1,12 @@
+{
+  "source_pdf": "Singapore_statemnet.pdf",
+  "status": "failed",
+  "updated_at": "2026-12-12T19:35:28.607379+00:00",
+  "pattern": null,
+  "transaction_count": 0,
+  "warnings": [],
+  "output_json": null,
+  "log_file": "logs\\Singapore_statemnet.log",
+  "raw_attempts": "agent_json\\Singapore_statemnet.jsonl",
+  "error": "FileNotFoundError: [Errno 2] No such file or directory: 'pdfs\\\\Singapore_statemnet.pdf'"
+}

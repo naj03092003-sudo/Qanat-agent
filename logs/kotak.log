@@ -2,3 +2,68 @@
 --- run started 2026-12-12T15:00:26.504115+00:00 ---
 Reused pattern: kotak_pattern_1.py; rows=3015
 PASS pattern=kotak_pattern_1.py; rows=3015
+
+--- run started 2026-12-12T19:33:15.044482+00:00 ---
+attempt 1: 0 rows, crash
+The code crashed:
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+  File "D:\qanat_agent\bank_agent_port9696\patterns\kotak_draft_kotak.py", line 31, in parse
+    bal_str = parts[4]
+              ~~~~~^^^
+IndexError: list index out of range
+attempt 2: duplicate code, not re-run
+attempt 3: 14 rows, balance
+Row 15: previous balance 8730.02, this balance 8080.02, so the change is -650.0, but amount=250.0 type=None. A row was skipped or a column is wrong. Row you returned: {'date': '02-11-2023', 'narration': 'UPI/Add Money to  Wa/367268567668/Oid20231102221 9', 'cheque': 'UPI-330664880439', 'amount': '250.00', 'balance': '8,080.02(Cr)', 'type': None}
+Nearby statement text:
+02-11-2023 DIRECT DEBIT-DR-BAJAJ FINANCENACHDD01112300 1,306.00 4,032.02(Cr)
+LTD-517IFCKG855170 858523
+02-11-2023 MB:RECEIVED FROM MOHIT MB-998803115920 5,000.00 9,032.02(Cr)
+TEXTILE/MOHIT SAVING
+02-11-2023 UPI/ANKIT/330613245724/NA UPI-330640567731 140.00 8,892.02(Cr)
+02-11-2023 UPI/Ramanshop/330622946666/NA UPI-330645750936 12.00 8,880.02(Cr)
+02-11-2023 UPI/Sukender/330627599435/Sent UPI-330648096239 150.00 8,730.02(Cr)
+from Paytm
+02-11-2023 UPI/THEKA SHARAB UPI-330658114840 400.00 8,330.02(Cr)
+AN/367238956540/NA
+MOHIT Period : 01-11-2023 To 12-11-2024
+Cust.Reln.No : 261288208
+Account No : 6112488019
+Currency : INR
+attempt 4: 14 rows, balance
+Row 15: previous balance 8730.02, this balance 8080.02, so the change is -650.0, but amount=250.0 type=None. A row was skipped or a column is wrong. Row you returned: {'date': '02-11-2023', 'narration': 'UPI/Add Money to  Wa/367268567668/Oid20231102221 9', 'cheque': 'UPI-330664880439', 'amount': '250.00', 'balance': '8,080.02(Cr)', 'type': None}
+Nearby statement text:
+02-11-2023 DIRECT DEBIT-DR-BAJAJ FINANCENACHDD01112300 1,306.00 4,032.02(Cr)
+LTD-517IFCKG855170 858523
+02-11-2023 MB:RECEIVED FROM MOHIT MB-998803115920 5,000.00 9,032.02(Cr)
+TEXTILE/MOHIT SAVING
+02-11-2023 UPI/ANKIT/330613245724/NA UPI-330640567731 140.00 8,892.02(Cr)
+02-11-2023 UPI/Ramanshop/330622946666/NA UPI-330645750936 12.00 8,880.02(Cr)
+02-11-2023 UPI/Sukender/330627599435/Sent UPI-330648096239 150.00 8,730.02(Cr)
+from Paytm
+02-11-2023 UPI/THEKA SHARAB UPI-330658114840 400.00 8,330.02(Cr)
+AN/367238956540/NA
+MOHIT Period : 01-11-2023 To 12-11-2024
+Cust.Reln.No : 261288208
+Account No : 6112488019
+Currency : INR
+attempt 5: 0 rows, empty
+parse() must return a non-empty list of dicts.
+attempt 6: 1 rows, balance
+Row 2: previous balance 18539.02, this balance 18539.02, so the change is 0.0, but amount=33.0 type=None. A row was skipped or a column is wrong. Row you returned: {'date': '01-11-2023', 'narration': 'UPI/Ramanshop/367100409476/NA', 'cheque': 'UPI-330598222427', 'amount': '33.00', 'balance': '18,539.02(Cr)', 'type': None}
+Nearby statement text:
+HARYANA,INDIA
+Branch Phone No. : 8930200123
+MICR Code : 132485002
+IFSC Code : KKBK0000293
+Date Narration Chq/Ref No Withdrawal (Dr) Deposit(Cr) Balance
+B/F 18,572.02(Cr)
+01-11-2023 UPI/Ramanshop/367100409476/NA UPI-330598222427 33.00 18,539.02(Cr)
+01-11-2023 UPI/SHARWAN KUMAR UPI-330500908708 40.00 18,499.02(Cr)
+5/330515783084/Sent from Paytm
+01-11-2023 UPI/Ramanshop/330510291923/NA UPI-330503142049 10.00 18,489.02(Cr)
+01-11-2023 UPI/ANKIT/367115878887/NA UPI-330505793856 560.00 17,929.02(Cr)
+01-11-2023 UPI/Krazybee/367117173859/kreditb UPI-330506434345 11,457.00 6,472.02(Cr)
+eepaymen
+01-11-2023 UPI/VIJAY/367119596312/Oid202311UPI-330507744466 100.00 6,372.02(Cr)
+PASS pattern=kotak_pattern_1.py; rows=3015

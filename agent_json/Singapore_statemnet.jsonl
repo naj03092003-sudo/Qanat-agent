@@ -1,0 +1,2 @@
+{"event": "run_started", "source_pdf": "Singapore_statemnet.pdf", "started_at": "2026-12-12T19:35:28.599584+00:00"}
+{"event": "run_failed", "error": "FileNotFoundError: [Errno 2] No such file or directory: 'pdfs\\\\Singapore_statemnet.pdf'", "finished_at": "2026-12-12T19:35:28.604321+00:00"}
