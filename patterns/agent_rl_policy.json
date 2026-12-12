@@ -1,0 +1,37 @@
+{
+  "version": 2,
+  "q": {
+    "date_error": {
+      "normalize_printed_dates": -1.0
+    },
+    "empty_parse": {
+      "scan_table_headers": -1.0,
+      "use_text_layout": -1.0,
+      "check_row_mapping": -1.0
+    },
+    "forbidden_construct": {
+      "remove_exception_handling": -1.0,
+      "write_without_exceptions": -1.0
+    },
+    "execution_error": {
+      "fix_reported_exception": -1.0
+    }
+  },
+  "visits": {
+    "date_error": {
+      "normalize_printed_dates": 1
+    },
+    "empty_parse": {
+      "scan_table_headers": 1,
+      "use_text_layout": 1,
+      "check_row_mapping": 1
+    },
+    "forbidden_construct": {
+      "remove_exception_handling": 2,
+      "write_without_exceptions": 1
+    },
+    "execution_error": {
+      "fix_reported_exception": 1
+    }
+  }
+}
