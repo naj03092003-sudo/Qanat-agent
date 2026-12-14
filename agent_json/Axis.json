@@ -1,11 +1,11 @@
 {
-  "source_pdf": "axis.pdf",
+  "source_pdf": "Axis.pdf",
   "status": "passed",
-  "updated_at": "2026-12-14T06:52:47.064165+00:00",
+  "updated_at": "2026-12-14T07:13:37.487239+00:00",
   "pattern": "axis_pattern_1.py",
   "transaction_count": 137,
   "warnings": [],
-  "output_json": "output\\json\\axis.json",
-  "log_file": "logs\\axis.log",
-  "raw_attempts": "agent_json\\axis.jsonl"
+  "output_json": "output\\json\\Axis.json",
+  "log_file": "logs\\Axis.log",
+  "raw_attempts": "agent_json\\Axis.jsonl"
 }

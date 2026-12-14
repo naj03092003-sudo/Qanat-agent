@@ -34,3 +34,15 @@ Traceback (most recent call last):
     if float(bal) != (last_balance + float(amt) if "Deposit" in desc or "Interest" in desc else last_balance - float(amt)):
                                                                                                 ~~~~~~~~~~~~~^~~~~~~~~~~~
 TypeError: unsupported operand type(s) for -: 'str' and 'float'
+
+--- run started 2026-12-14T07:11:22.484380+00:00 ---
+PASS pattern=generic_reader; rows=29
+
+--- run started 2026-12-14T07:14:55.604536+00:00 ---
+PASS pattern=generic_reader; rows=29
+
+--- run started 2026-12-14T07:31:08.364546+00:00 ---
+attempt 1: reply cut off; raising max_tokens
+attempt 2: 0 rows, rules
+Hard rules broken: statement values are hard-coded in the file.
+PASS pattern=dbs_pattern_1.py; rows=29

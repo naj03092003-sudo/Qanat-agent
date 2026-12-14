@@ -1,0 +1,74 @@
+[
+ {
+  "bank": "CapCredit Bank",
+  "bankCode": null,
+  "xnsDate": "16/10/2026",
+  "narration": "PROCESSING FEE",
+  "chequeNo": null,
+  "debits": 45096.0,
+  "credits": null,
+  "balance": 45096.0,
+  "category": null,
+  "remarks": null
+ },
+ {
+  "bank": "CapCredit Bank",
+  "bankCode": null,
+  "xnsDate": "16/10/2026",
+  "narration": "DOCUMENTATION CHARGES",
+  "chequeNo": null,
+  "debits": 2360.0,
+  "credits": null,
+  "balance": 47456.0,
+  "category": null,
+  "remarks": null
+ },
+ {
+  "bank": "CapCredit Bank",
+  "bankCode": null,
+  "xnsDate": "16/10/2026",
+  "narration": "STAMP DUTY CHARGES",
+  "chequeNo": null,
+  "debits": 1000.0,
+  "credits": null,
+  "balance": 48456.0,
+  "category": null,
+  "remarks": null
+ },
+ {
+  "bank": "CapCredit Bank",
+  "bankCode": null,
+  "xnsDate": "16/10/2026",
+  "narration": "LOAN SURAKSHA",
+  "chequeNo": null,
+  "debits": 35866.0,
+  "credits": null,
+  "balance": 84322.0,
+  "category": null,
+  "remarks": null
+ },
+ {
+  "bank": "CapCredit Bank",
+  "bankCode": null,
+  "xnsDate": "16/10/2026",
+  "narration": "LOAN AMOUNT PAYABLE",
+  "chequeNo": null,
+  "debits": null,
+  "credits": 1910866.0,
+  "balance": -1826544.0,
+  "category": null,
+  "remarks": null
+ },
+ {
+  "bank": "CapCredit Bank",
+  "bankCode": null,
+  "xnsDate": "16/10/2026",
+  "narration": "NET DISBURSEMENT AMOUNT",
+  "chequeNo": null,
+  "debits": 1826544.0,
+  "credits": null,
+  "balance": 0.0,
+  "category": null,
+  "remarks": null
+ }
+]

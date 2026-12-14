@@ -1,12 +1,13 @@
 {
   "source_pdf": "SBI_unlocked.pdf",
-  "status": "failed",
-  "updated_at": "2026-12-14T06:57:44.223356+00:00",
-  "pattern": null,
-  "transaction_count": 0,
-  "warnings": [],
-  "output_json": null,
+  "status": "passed",
+  "updated_at": "2026-12-14T07:30:16.450149+00:00",
+  "pattern": "sbi_pattern_1.py",
+  "transaction_count": 52,
+  "warnings": [
+    "The statement prints no totals or closing balance, so missing rows at the very end cannot be detected."
+  ],
+  "output_json": "output\\json\\SBI_unlocked.json",
   "log_file": "logs\\SBI_unlocked.log",
-  "raw_attempts": "agent_json\\SBI_unlocked.jsonl",
-  "error": "no parser passed within the budget (best 1 rows; last problem: Row 2: previous balance 13858.82, this balance 9332.82, so the change is -4526.0, but amount=7000.0 type=DR. A row was skipped or a column is wrong. Row you returned: {'date': '29 AUG 2025', 'narration': '- BY SALARY -', 'cheque': None, 'amount': '7000.00', 'balance': '9332.82', 'type': 'DR'}\nNearby). Draft kept: sbi_draft_SBI_unlocked.py"
+  "raw_attempts": "agent_json\\SBI_unlocked.jsonl"
 }

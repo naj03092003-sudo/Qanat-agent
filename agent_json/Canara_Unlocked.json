@@ -1,13 +1,13 @@
 {
-  "source_pdf": "Canara_Unlocked.pdf",
+  "source_pdf": "Canara_unlocked.pdf",
   "status": "passed",
-  "updated_at": "2026-12-14T06:53:14.881655+00:00",
+  "updated_at": "2026-12-14T07:14:22.053248+00:00",
   "pattern": "canara_pattern_1.py",
   "transaction_count": 29,
   "warnings": [
     "The statement prints no totals or closing balance, so missing rows at the very end cannot be detected."
   ],
-  "output_json": "output\\json\\Canara_Unlocked.json",
-  "log_file": "logs\\Canara_Unlocked.log",
-  "raw_attempts": "agent_json\\Canara_Unlocked.jsonl"
+  "output_json": "output\\json\\Canara_unlocked.json",
+  "log_file": "logs\\Canara_unlocked.log",
+  "raw_attempts": "agent_json\\Canara_unlocked.jsonl"
 }

@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,7 +36,20 @@ MAX_SECONDS = int(os.getenv("MAX_SECONDS", "1900"))
 MAX_STALL = int(os.getenv("MAX_STALL", "5"))  # attempts in a row with no extra accepted rows
 BANKS = {"UTIB": "Axis", "KKBK": "Kotak", "HDFC": "HDFC", "ICIC": "ICICI", "SBIN": "SBI",
          "PUNB": "PNB", "BARB": "BOB", "CNRB": "Canara", "UBIN": "Union", "IDFB": "IDFC",
-         "INDB": "IndusInd", "YESB": "Yes", "FDRL": "Federal"}
+         "INDB": "IndusInd", "YESB": "Yes", "FDRL": "Federal", "KARB": "Karnataka",
+         "IOBA": "IOB", "BKID": "BOI", "CBIN": "CentralBank", "MAHB": "BOM",
+         "UCBA": "UCO", "PSIB": "PSB", "KVGB": "KVGB", "SIBL": "SouthIndian",
+         "BAND": "Bandhan", "AUBL": "AU", "ESFB": "Equitas", "SCBL": "StandardChartered",
+         "CITI": "Citibank", "HSBC": "HSBC", "DBSS": "DBS"}
+_BANK_LOCKS = {}
+_BANK_LOCKS_GUARD = threading.Lock()
+
+
+def _bank_lock(slug):
+    with _BANK_LOCKS_GUARD:
+        if slug not in _BANK_LOCKS:
+            _BANK_LOCKS[slug] = threading.Lock()
+        return _BANK_LOCKS[slug]
 
 SYSTEM = r"""You are a parser engineer. You write ONE Python function that extracts every transaction
 from ONE bank statement layout. An automatic validator runs your code and checks it with arithmetic:
@@ -55,7 +69,6 @@ HARD RULES (the file is rejected if broken)
 1. The only import allowed is `import re`.
 2. No try/except. No file, network, eval or exec.
 3. No dates, amounts, balances or narrations copied from the statement into the code.
-4. Under 60 lines.
 
 METHOD, in this order
 1. SOURCE. If the tables contain the transactions, use the tables. Use page text only if the tables
@@ -116,6 +129,13 @@ class AgentError(Exception):
     pass
 
 
+class PDFReadError(Exception):
+    pass
+
+
+_ARTIFACT_LOCK = threading.Lock()
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -130,37 +150,47 @@ def artifact_paths(source_name):
 
 def append_file_log(source_name, message):
     path = artifact_paths(source_name)["log"]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as f:
-        f.write(message.rstrip() + "\n")
+    with _ARTIFACT_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(message.rstrip() + "\n")
     return path
 
 
 def append_agent_event(source_name, event):
     path = artifact_paths(source_name)["agent_json"]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(event, ensure_ascii=False) + "\n")
+    with _ARTIFACT_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(event, ensure_ascii=False) + "\n")
     return path
+
+
+def _rel_path(path):
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
 
 
 def save_run_artifacts(source_name, status, data=None, warnings=None, pattern=None, error=None):
     paths = artifact_paths(source_name)
-    paths["json"].parent.mkdir(parents=True, exist_ok=True)
-    paths["manifest"].parent.mkdir(parents=True, exist_ok=True)
-    if data is not None:
-        paths["json"].write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    manifest = {"source_pdf": Path(str(source_name)).name, "status": status, "updated_at": now(),
-                "pattern": pattern,
-                "transaction_count": len(data["xnsTransactions"]) if data else 0,
-                "warnings": warnings or [],
-                "output_json": str(paths["json"].relative_to(ROOT)) if data is not None else None,
-                "log_file": str(paths["log"].relative_to(ROOT)),
-                "raw_attempts": str(paths["agent_json"].relative_to(ROOT))}
-    if error:
-        manifest["error"] = str(error)
-    paths["manifest"].write_text(json.dumps(manifest, indent=2, ensure_ascii=False),
-                                 encoding="utf-8")
+    with _ARTIFACT_LOCK:
+        paths["json"].parent.mkdir(parents=True, exist_ok=True)
+        paths["manifest"].parent.mkdir(parents=True, exist_ok=True)
+        if data is not None:
+            paths["json"].write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        manifest = {"source_pdf": Path(str(source_name)).name, "status": status, "updated_at": now(),
+                    "pattern": pattern,
+                    "transaction_count": len(data["xnsTransactions"]) if data else 0,
+                    "warnings": warnings or [],
+                    "output_json": _rel_path(paths["json"]) if data is not None else None,
+                    "log_file": _rel_path(paths["log"]),
+                    "raw_attempts": _rel_path(paths["agent_json"])}
+        if error:
+            manifest["error"] = str(error)
+        paths["manifest"].write_text(json.dumps(manifest, indent=2, ensure_ascii=False),
+                                     encoding="utf-8")
     return paths
 
 
@@ -190,21 +220,33 @@ def upright(obj):
 
 
 def read_pdf(path, password):
-    with pdfplumber.open(path, password=password or "") as pdf:
-        return join_page_breaks(
-            [{"text": re.sub(r"\(cid:\d+\)", "", p.extract_text() or "").replace("\x02", "-"), "tables": p.extract_tables()}
-             for p in (page.filter(upright) for page in pdf.pages)])
+    try:
+        with pdfplumber.open(path, password=password or "") as pdf:
+            return join_page_breaks(
+                [{"text": re.sub(r"\(cid:\d+\)", "", p.extract_text() or "").replace("\x02", "-"),
+                  "tables": p.extract_tables()}
+                 for p in (page.filter(upright) for page in pdf.pages)])
+    except Exception as e:
+        raise PDFReadError(f"could not read the PDF (check the file or password): {type(e).__name__}") from e
 
 
 def detect_bank(pages, given):
-    """The statement's own bank, from the IFSC code on page 1."""
-    text = pages[0]["text"]
-    labelled = re.search(r"IFSC(?:\s*Code)?\s*:?\s*([A-Z]{4})0[A-Z0-9]{6}", text)
-    codes = [labelled[1]] if labelled else re.findall(r"\b([A-Z]{4})0[A-Z0-9]{6}\b", text)
+    """The statement's own bank, using explicit override first, then IFSC/printed name."""
+    all_text = "\n".join(p["text"] for p in pages)
+    labelled = re.search(r"IFSC(?:\s*Code)?\s*:?\s*([A-Z]{4})0[A-Z0-9]{6}", pages[0]["text"])
+    codes = [labelled[1]] if labelled else re.findall(r"\b([A-Z]{4})0[A-Z0-9]{6}\b", all_text)
     code = next((c for c in codes if c in BANKS), codes[0] if codes else None)
-    printed = re.search(r"\b(DBS|POSB|OCBC|UOB|HSBC|Citibank|Maybank|Standard Chartered)\b", text)
-    name = BANKS.get(code) or code or re.sub(r"\W", "", given or "") or (
-        re.sub(r"\W", "", printed[1]) if printed else "")
+    clean_given = re.sub(r"[^A-Za-z0-9_-]", "", given or "")
+    if clean_given:
+        return clean_given, code
+    printed = re.search(
+        r"\b(DBS|POSB|OCBC|UOB|HSBC|Citibank|Maybank|Standard Chartered|State Bank of India|"
+        r"HDFC Bank|ICICI Bank|Axis Bank|Kotak Mahindra|Canara Bank)\b", all_text)
+    company = (re.search(r"\b([A-Z][A-Za-z0-9]{2,})\s+(?:Investments|Finance|Capital|Credit)\b", all_text)
+               or re.search(r"\bwww\.([a-z0-9-]{3,})\.", all_text, re.I))
+    name = (BANKS.get(code) or code
+            or (re.sub(r"\W", "", printed[1]) if printed else "")
+            or (re.sub(r"\W", "", company[1]) if company else ""))
     if not name:
         raise AgentError("could not detect the bank from the PDF; send the bank name")
     return name, code
@@ -265,7 +307,8 @@ ANY_DATE = re.compile(r"\b\d{2}[-/]\d{2}[-/]\d{4}\b|\b\d{4}-\d{2}-\d{2}(?=T|\b)"
 
 def column_header(text):
     t = text.lower()
-    return ("balance" in t and ("narration" in t or "description" in t or "particulars" in t)
+    return (("balance" in t or "net dues" in t)
+            and any(w in t for w in ("narration", "description", "particulars", "details"))
             and any(w in t for w in ("amount", "debit", "withdrawal")))
 
 
@@ -298,9 +341,9 @@ def header_rows(pages):
     """Built-in reader: ruled tables with a header. Later pages may have no header."""
     wanted = {"date": ("transaction time", "transaction date", "txn date", "tran date",
                        "value date", "date"),
-              "narration": ("narration", "description", "particulars"),
+              "narration": ("narration", "description", "particulars", "details"),
               "type": ("type",), "amount": ("amount",), "debit": ("withdrawal", "debit"),
-              "credit": ("deposit", "credit"), "balance": ("balance",),
+              "credit": ("deposit", "credit"), "balance": ("balance", "net dues"),
               "cheque": ("reference", "chq", "cheque", "ref no")}
     rows, cols, width = [], {}, 0
     for page in pages:
@@ -319,14 +362,22 @@ def header_rows(pages):
                 if not cols or len(cells) != width:
                     continue
                 get = lambda key: cells[cols[key]] if key in cols else ""
-                day = ANY_DATE.search(get("date").replace(" ", "") if "-" in get("date")[:8]
-                                      else get("date")) or ANY_DATE.search(" ".join(cells))
+                date_cell = get("date")
+                day = LOOSE_DATE.search(date_cell.replace(" ", "") if "-" in date_cell[:8]
+                                        else date_cell) or LOOSE_DATE.search(" ".join(cells))
                 amount, kind = get("amount"), get("type")
                 if not amount:
                     kind = "DR" if re.search(r"[1-9]", get("debit")) else "CR"
                     amount = get("debit" if kind == "DR" else "credit")
                 if day and get("balance"):
                     rows.append({"date": day[0], "narration": get("narration"), "type": kind,
+                                 "amount": amount, "balance": get("balance"),
+                                 "cheque": get("cheque") or None})
+                elif (not day and rows and get("balance") and re.search(r"\d", amount)
+                      and get("narration") and not NOT_NARRATION.search(get("narration"))
+                      and not re.search(r"\b(total|grand\s+total|opening|closing|brought|carried)\b",
+                                        " ".join(cells), re.I)):
+                    rows.append({"date": rows[-1]["date"], "narration": get("narration"), "type": kind,
                                  "amount": amount, "balance": get("balance"),
                                  "cheque": get("cheque") or None})
                 elif rows and get("narration") and not day and not get("balance"):
@@ -455,7 +506,7 @@ def table_guidance(pages):
                 "adapt it only where the sample differs:\n```python\n" + TYPED_EXAMPLE + "```")
     dated = sum(len(dated_lines(p)) for p in pages)
     in_tables = sum(1 for p in pages for t in p["tables"] for row in t
-                    if row and re.match(r"\s*\d{2}[-/]", str(row[0] or "")))
+                    if row and LOOSE_DATE.match(str(row[0] or "").strip()))
     if dated and in_tables < 0.9 * dated:
         return (f"DO NOT USE TABLES: they contain only {in_tables} of about {dated} transactions. "
                 "Parse page['text'] line by line. A transaction starts at a line beginning with a "
@@ -468,7 +519,7 @@ def table_guidance(pages):
             for r, row in enumerate(table):
                 labels = " ".join(str(c or "") for c in row).lower()
                 groups = (("date",), ("amount", "debit", "credit", "withdrawal", "deposit"),
-                          ("balance",), ("narration", "description", "particulars", "remarks"))
+                          ("balance", "net dues"), ("narration", "description", "particulars", "details", "remarks"))
                 if sum(any(w in labels for w in g) for g in groups) >= 3:
                     found.append(f"page {p}, table {t}, header row {r}: {row!r}")
                     break
@@ -501,7 +552,8 @@ def rule_errors(code):
         tree = ast.parse(code)
     except SyntaxError as e:
         return [f"Syntax error on line {e.lineno}: {e.msg}. Keep the file short and complete."]
-    banned = {"open", "exec", "eval", "compile", "__import__", "globals", "getattr", "input"}
+    banned = {"open", "exec", "eval", "compile", "__import__", "globals", "locals", "vars",
+              "dir", "getattr", "input", "breakpoint", "help", "memoryview", "exit", "quit"}
     problems = []
     for n in ast.walk(tree):
         line = getattr(n, "lineno", 0)
@@ -524,7 +576,8 @@ RUNNER = """
 import json, sys, importlib.util
 spec = importlib.util.spec_from_file_location("pattern", sys.argv[1])
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-rows = m.parse(json.load(open(sys.argv[2], encoding="utf-8")))
+with open(sys.argv[2], encoding="utf-8") as f:
+    rows = m.parse(json.load(f))
 print("<<<JSON>>>" + json.dumps(rows))
 """
 
@@ -614,42 +667,53 @@ def generate_pattern(source_name, pages, facts, bank, ifsc, pages_file, draft, a
     start = [{"role": "system", "content": SYSTEM},
              {"role": "user", "content": f"Write parse(pages) for this statement.\n\n"
               f"{table_guidance(pages)}\n\nStatement sample:\n{sample(pages)}"}]
-    best = None  # {"code", "rows", "report", "kind"}: code and ITS OWN errors stay together
-    seen, stall, duplicate = set(), 0, False
+    best = None  # {"code", "rows", "report", "kind"}: highest accepted rows so far
+    last = None  # most recent checked attempt, so stall>=2 never hides fresh crashes
+    seen, stall, truncations, duplicate = set(), 0, 0, False
 
     if draft.exists():  # resume earlier work instead of starting from zero
         txns, errors, warnings, kind = check(draft, pages_file, pages, facts, bank, ifsc)
         if not errors:
             return txns, warnings
-    if draft.exists() and txns:
         code = draft.read_text(encoding="utf-8")
         seen.add(fingerprint(code))
-        best = {"code": code, "rows": len(txns), "report": "\n".join(errors)[:2500], "kind": kind}
+        last = {"code": code, "rows": len(txns), "report": "\n".join(errors[:5])[:2500], "kind": kind}
+        if txns:
+            best = last
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
         if time.monotonic() >= deadline or stall >= MAX_STALL:
             break
         messages = start
-        if best:
-            feedback = (f"{best['rows']} rows passed, then it failed:\n{best['report']}\n\n"
-                        f"What to check: {HINTS[best['kind']]}")
+        anchor = best or last
+        if anchor:
+            feedback = (f"{anchor['rows']} rows passed, then it failed:\n{anchor['report']}\n\n"
+                        f"What to check: {HINTS[anchor['kind']]}")
             if duplicate or stall >= 2:  # stuck: drop the old code so the model is not anchored
+                extra = ""
+                if last and last is not anchor:
+                    extra = (f"\n\nYour most recent rewrite also failed ({last['rows']} rows, "
+                             f"{last['kind']}):\n{last['report'][:1200]}\n"
+                             f"Hint: {HINTS[last['kind']]}")
                 messages = start + [{"role": "user", "content":
-                    f"Earlier parsers failed like this:\n{feedback}\n\nWrite a new parser with a "
-                    "different way of finding rows (tables vs text, or a different row boundary)."}]
+                    f"Earlier parsers failed like this:\n{feedback}{extra}\n\nWrite a new parser "
+                    "with a different way of finding rows (tables vs text, or a different row boundary)."}]
             else:
                 messages = start + [
-                    {"role": "assistant", "content": f"```python\n{best['code']}\n```"},
+                    {"role": "assistant", "content": f"```python\n{anchor['code']}\n```"},
                     {"role": "user", "content": feedback + "\n\nReply with the complete fixed file."}]
         print(f"{bank}: attempt {attempt}/{MAX_ATTEMPTS}")
         temperature = min(0.1 + 0.2 * stall, 0.8)  # precise first, more varied only when stuck
         reply, truncated = ask_llm(messages, max_tokens, api_key, temperature, deadline)
         code = without_try(get_code(reply))
         if truncated:
+            truncations += 1
             max_tokens = min(max_tokens * 2, 12000)
-            stall += 1
             append_file_log(source_name, f"attempt {attempt}: reply cut off; raising max_tokens")
+            if truncations >= 3:
+                stall += 1
             continue
+        truncations = 0
         duplicate = fingerprint(code) in seen
         if duplicate:  # already known to fail: do not run it again
             stall += 1
@@ -665,13 +729,15 @@ def generate_pattern(source_name, pages, facts, bank, ifsc, pages_file, draft, a
         if not errors:
             return txns, warnings
         append_file_log(source_name, f"attempt {attempt}: {len(txns)} rows, {kind}\n{report}")
+        last = {"code": code, "rows": len(txns), "report": report, "kind": kind}
         improved = best is None or len(txns) > best["rows"]
         stall = 0 if improved else stall + 1
         if best is None or len(txns) >= best["rows"]:  # on a tie, keep the newer report
-            best = {"code": code, "rows": len(txns), "report": report, "kind": kind}
+            best = last
         draft.write_text(best["code"], encoding="utf-8")
 
-    detail = f"best {best['rows']} rows; last problem: {best['report'][:300]}" if best else \
+    summary_src = best or last
+    detail = f"best {summary_src['rows']} rows; last problem: {summary_src['report'][:300]}" if summary_src else \
         "the model returned no runnable code"
     raise AgentError(f"no parser passed within the budget ({detail}). Draft kept: {draft.name}")
 
@@ -688,46 +754,57 @@ def extract_statement(pdf, bank="", password=None, api_key="EMPTY", max_tokens=N
     if not any(p["text"].strip() for p in pages):
         raise AgentError("the PDF has no text (scanned image); OCR is not supported")
     name, ifsc = detect_bank(pages, bank)
-    slug = name.lower()
+    slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "bank"
     facts = pdf_facts(pages)
     folder = ROOT / "patterns"
     folder.mkdir(exist_ok=True)
+    number = re.compile(rf"{re.escape(slug)}_pattern_(\d+)\.py")
+
+    def saved_patterns():
+        return sorted((int(m[1]), p) for p in folder.iterdir() if (m := number.fullmatch(p.name)))
 
     with tempfile.TemporaryDirectory() as tmp:
         pages_file = Path(tmp) / "pages.json"
         pages_file.write_text(json.dumps(pages), encoding="utf-8")
-        number = re.compile(rf"{re.escape(slug)}_pattern_(\d+)\.py")
-        saved = sorted((int(m[1]), p) for p in folder.iterdir() if (m := number.fullmatch(p.name)))
         txns, pattern, warnings = None, None, []
-        for _, path in saved:
+        for _, path in saved_patterns():
             rows, errors, warn, _kind = check(path, pages_file, pages, facts, name, ifsc)
             if not errors:
                 txns, pattern, warnings = rows, path.name, warn
                 print(f"Reused {path.name}")
                 break
-        if txns is None:  # Qwen writes the pattern
-            draft = folder / f"{slug}_draft_{artifact_paths(source_name)['stem']}.py"
-            try:
-                txns, warnings = generate_pattern(
-                    source_name, pages, facts, name, ifsc, pages_file, draft, api_key,
-                    max_tokens or (8000 if THINKING else 3000))
-            except (AgentError, requests.RequestException) as e:
-                for label, reader in READERS:  # backup: JSON only, no pattern file
-                    rows, errors, warn = build(globals()[reader](pages), pages, facts,
-                                               f"{name} Bank", ifsc)
+        if txns is None:  # Qwen writes a custom pattern for novel/unseen bank layouts
+            with _bank_lock(slug):
+                saved = saved_patterns()
+                for _, path in saved:
+                    rows, errors, warn, _kind = check(path, pages_file, pages, facts, name, ifsc)
                     if not errors:
-                        txns, pattern, warnings = rows, label, warn
+                        txns, pattern, warnings = rows, path.name, warn
+                        print(f"Reused {path.name}")
                         break
                 if txns is None:
-                    raise
-                append_file_log(source_name, f"no pattern generated: {e}")
-                print(f"No pattern generated: {str(e)[:200]}")
-                print(f"Read with the built-in {pattern} (no pattern file written)")
-            else:
-                final = folder / f"{slug}_pattern_{saved[-1][0] + 1 if saved else 1}.py"
-                draft.replace(final)
-                pattern = final.name
-                print(f"Saved {final}")
+                    draft = folder / f"{slug}_draft_{artifact_paths(source_name)['stem']}.py"
+                    try:
+                        txns, warnings = generate_pattern(
+                            source_name, pages, facts, name, ifsc, pages_file, draft, api_key,
+                            max_tokens or (8000 if THINKING else 3000))
+                    except (AgentError, requests.RequestException) as e:
+                        for label, reader in READERS:  # backup: JSON only, no pattern file
+                            rows, errors, warn = build(globals()[reader](pages), pages, facts,
+                                                       f"{name} Bank", ifsc)
+                            if not errors:
+                                txns, pattern, warnings = rows, label, warn
+                                break
+                        if txns is None:
+                            raise
+                        append_file_log(source_name, f"no pattern generated: {e}")
+                        print(f"No pattern generated: {str(e)[:200]}")
+                        print(f"Read with the built-in {pattern} (no pattern file written)")
+                    else:
+                        final = folder / f"{slug}_pattern_{saved[-1][0] + 1 if saved else 1}.py"
+                        draft.replace(final)
+                        pattern = final.name
+                        print(f"Saved {final}")
 
     append_file_log(source_name, f"PASS pattern={pattern}; rows={len(txns)}")
     data = {"xnsTransactions": txns}

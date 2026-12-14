@@ -1,12 +1,11 @@
 {
   "source_pdf": "Singapore_statement.pdf",
-  "status": "stopped",
-  "updated_at": "2026-12-14T06:51:30.869536+00:00",
-  "pattern": null,
-  "transaction_count": 0,
+  "status": "passed",
+  "updated_at": "2026-12-14T07:32:45.916554+00:00",
+  "pattern": "dbs_pattern_1.py",
+  "transaction_count": 29,
   "warnings": [],
-  "output_json": null,
+  "output_json": "output\\json\\Singapore_statement.json",
   "log_file": "logs\\Singapore_statement.log",
-  "raw_attempts": "agent_json\\Singapore_statement.jsonl",
-  "error": "Stopped by user; draft kept."
+  "raw_attempts": "agent_json\\Singapore_statement.jsonl"
 }

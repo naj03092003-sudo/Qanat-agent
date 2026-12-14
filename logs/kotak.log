@@ -67,3 +67,17 @@ B/F 18,572.02(Cr)
 eepaymen
 01-11-2023 UPI/VIJAY/367119596312/Oid202311UPI-330507744466 100.00 6,372.02(Cr)
 PASS pattern=kotak_pattern_1.py; rows=3015
+
+--- run started 2026-12-14T07:10:29.590933+00:00 ---
+PASS pattern=generic_reader; rows=3015
+
+--- run started 2026-12-14T07:14:23.532965+00:00 ---
+PASS pattern=generic_reader; rows=3015
+
+--- run started 2026-12-14T07:21:55.097672+00:00 ---
+PASS pattern=generic_reader; rows=3015
+
+--- run started 2026-12-14T07:27:17.281208+00:00 ---
+attempt 1: 0 rows, rules
+Hard rules broken: statement values are hard-coded in the file.
+PASS pattern=kotak_pattern_1.py; rows=3015

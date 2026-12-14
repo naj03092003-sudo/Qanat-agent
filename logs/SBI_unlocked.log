@@ -54,3 +54,47 @@ Traceback (most recent call last):
 TypeError: '>' not supported between instances of 'str' and 'int'
 FAILED: no parser passed within the budget (best 1 rows; last problem: Row 2: previous balance 13858.82, this balance 9332.82, so the change is -4526.0, but amount=7000.0 type=DR. A row was skipped or a column is wrong. Row you returned: {'date': '29 AUG 2025', 'narration': '- BY SALARY -', 'cheque': None, 'amount': '7000.00', 'balance': '9332.82', 'type': 'DR'}
 Nearby). Draft kept: sbi_draft_SBI_unlocked.py
+
+--- run started 2026-12-14T07:10:33.270439+00:00 ---
+attempt 1: 0 rows, crash
+The code crashed:
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+  File "D:\qanat_agent\bank_agent_port9696\patterns\sbi_draft_SBI_unlocked.py", line 128, in parse
+    date, details, debit, credit, balance = m.groups()
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ValueError: not enough values to unpack (expected 5, got 4)
+attempt 2: 0 rows, opening
+No opening balance in the statement, so row 1 needs type 'DR' or 'CR'.
+
+--- run started 2026-12-14T07:11:20.471257+00:00 ---
+PASS pattern=table_reader; rows=52
+attempt 3: 0 rows, crash
+The code crashed:
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+  File "D:\qanat_agent\bank_agent_port9696\patterns\sbi_draft_SBI_unlocked.py", line 29, in parse
+    float(p)
+ValueError: could not convert string to float: 'TRANSFER'
+attempt 4: 0 rows, empty
+parse() must return a non-empty list of dicts.
+
+--- run started 2026-12-14T07:12:48.326390+00:00 ---
+PASS pattern=table_reader; rows=52
+
+--- run started 2026-12-14T07:14:15.146173+00:00 ---
+PASS pattern=table_reader; rows=52
+
+--- run started 2026-12-14T07:14:54.240191+00:00 ---
+PASS pattern=table_reader; rows=52
+
+--- run started 2026-12-14T07:21:11.673345+00:00 ---
+PASS pattern=table_reader; rows=52
+
+--- run started 2026-12-14T07:21:34.750922+00:00 ---
+PASS pattern=table_reader; rows=52
+
+--- run started 2026-12-14T07:29:32.814611+00:00 ---
+attempt 1: 0 rows, rules
+Hard rules broken: statement values are hard-coded in the file.
+PASS pattern=sbi_pattern_1.py; rows=52

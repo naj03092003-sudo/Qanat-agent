@@ -1,51 +1,63 @@
 # Bank statement extraction agent
 
-Qwen generates bank-specific parser patterns as new statement layouts are encountered.
+Extracts transactions from bank and loan statement PDFs into validated JSON.
 
-1. The bank is detected from the IFSC code.
-2. Saved `patterns/<bank>_pattern_<n>.py` files are tried; the first that passes the checks is used.
-3. If none passes, Qwen keeps generating and validating revisions until one passes. The best
-   partial parser is kept as the base for later retries and in the draft while the run continues.
+1. The bank/institution is detected from `--bank` / form `bank` (if provided), IFSC code, or printed institution name.
+2. Saved `patterns/<bank>_pattern_<n>.py` parsers are tried first; the first that passes arithmetic validation is used.
+3. If no saved pattern passes, the LLM (`LLM_MODEL`) generates and iteratively repairs a new `patterns/<bank>_pattern_<n>.py` within the configured attempt/time/stall budget (`MAX_ATTEMPTS`, `MAX_SECONDS`, `MAX_STALL`).
+4. If pattern generation fails or the LLM server is unreachable, built-in deterministic readers (`generic_reader`, `typed_reader`, `table_reader`, `balance_reader`) are tried as a fallback so extraction can still pass validation.
 
 ## Folders
 
 - Put statement PDFs in `pdfs/`.
 - Transaction result files go to `output/json/<pdf-name>.json`.
 - Each PDF gets its own run log in `logs/<pdf-name>.log`.
-- Each PDF gets streamed raw model responses and generated code in `agent_json/<pdf-name>.jsonl`;
-  a small run summary is in `agent_json/<pdf-name>.json`.
-- Reusable bank parsers and the shared retry policy stay in `patterns/`.
+- Each PDF gets streamed attempt events in `agent_json/<pdf-name>.jsonl` and a run summary in `agent_json/<pdf-name>.json`.
+- Reusable bank parsers stay in `patterns/`.
+
+## CLI Usage
 
 Run the CLI on every PDF in `pdfs/`:
 
     python agent.py
 
-Or pass one PDF explicitly:
+Pass one PDF explicitly:
 
     python agent.py pdfs/Axis.pdf
 
-For a statement without an IFSC code, provide its bank name:
+Override or supply the bank name when needed:
 
     python agent.py pdfs/Singapore_statement.pdf --bank DBS
 
-The retry strategy is learned across banks in `patterns/agent_rl_policy.json`. Each bank still
-gets its own generated parser; only the choice of generic correction strategy is shared. Compact
-feedback events are appended to `patterns/agent_rl_events.jsonl` (bank, failure class, action,
-reward, outcome, and accepted row count; no statement text). Rewards distinguish a full validator
-pass from partial rows and earlier failure stages. Strategies for a failure are tried before one
-is reused during the same extraction. Policy values from older versions are reset because the
-reward scale changed. These signals improve retry choices; they do not prove perfect output.
+## HTTP Upload API (port 9696)
 
-Run the upload API (port 9696):
+Install dependencies and start the server (uses `waitress` when installed):
 
     pip install -r requirements.txt
     python server.py
     curl -X POST http://localhost:9696/extract -H "X-API-Key: KEY" -F "file=@statement.pdf"
 
-The CLI and upload API retry without a fixed limit until extraction passes. Press Ctrl+C in the
-CLI to stop a run; the best draft is kept in `patterns/`.
+Endpoints:
+- `GET /health` — returns service status, LLM endpoint/model, and saved pattern count.
+- `POST /extract` — multipart form upload with `file` (PDF), optional `bank`, and optional `password`. Returns `xnsTransactions`, `pattern`, and `warnings`.
 
-Settings (environment variables): `AGENT_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`,
-`LLM_THINKING=1` (slower, may write better code).
+## Tests
 
-The agent runs code written by the model: use a firewall and a container.
+Run unit & API tests:
+
+    python -m unittest test_suite.py -v
+
+Record and run PDF regression checks (`tests/`):
+
+    python regress.py --add pdfs/*.pdf
+    python regress.py
+
+## Settings (environment variables)
+
+- `AGENT_API_KEY`: API key required in `X-API-Key` header for `/extract` (set this in production).
+- `AGENT_HOST`, `AGENT_PORT`, `AGENT_THREADS`, `MAX_UPLOAD_BYTES`: server binding, Waitress thread count, and upload size limit (default 25 MiB).
+- `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`, `LLM_THINKING=1`: OpenAI-compatible vLLM endpoint and model settings.
+- `MAX_ATTEMPTS` (default `20`), `MAX_SECONDS` (default `1900`), `MAX_STALL` (default `5`): repair loop budget.
+- `PDF_PASSWORD`: optional default PDF password for CLI/regression runs.
+
+The agent runs LLM-generated Python when learning new layouts: run inside a container with network restrictions.
