@@ -49,6 +49,20 @@ class ValidatorTests(unittest.TestCase):
         self.assertEqual(errs_rev, [])
         self.assertEqual(txns_rev, txns)
 
+    def test_pdf_facts_two_line_summary_table(self):
+        pages = [{"text": (
+            "Summary\n"
+            "Opening balance Total debit amount Debit count\n"
+            "INR 7,453.22 INR 6,19,734.38 249\n"
+            "Closing balance Total credit amount Credit count\n"
+            "INR 6,972.84 INR 6,19,254.00 118\n"
+        ), "tables": []}]
+        facts = validator.pdf_facts(pages)
+        self.assertEqual(facts, {
+            "opening": 7453.22, "debit": 619734.38, "debit_count": 249,
+            "closing": 6972.84, "credit": 619254.0, "credit_count": 118,
+        })
+
     def test_zero_amount_and_one_day_reverse(self):
         pages = [{"text": "Opening Balance: 100.00\nClosing Balance: 150.00", "tables": []}]
         facts = validator.pdf_facts(pages)
@@ -74,11 +88,42 @@ class ValidatorTests(unittest.TestCase):
         self.assertEqual(txns[1]["credits"], 500.0)
         self.assertEqual(len(warns), 1)
 
-    def test_rejects_missing_opening_without_type(self):
+    def test_context_matches_across_comma_formatting(self):
+        pages = [{"text": "line A\n03/04/2024 UPI 100.00 10,298.22\n04/04/2024 SKIPPED 1,000.00 11,298.22\n19/04/2023 UPI 2,200.00 9,098.22", "tables": []}]
+        ctx = validator.context(pages, "10298.22")
+        self.assertIn("10,298.22", ctx)
+        self.assertIn("SKIPPED", ctx)
+
+    def test_infers_row1_when_missing_opening_and_rows_chain(self):
+        pages = [{"text": "no opening", "tables": []}]
+        rows = [
+            {"date": "18-SEP-2021", "narration": "By Transfer IMPS", "amount": "100000", "balance": "197629.55", "type": None},
+            {"date": "18-SEP-2021", "narration": "IMPS", "amount": "50000", "balance": "147629.55", "type": None},
+            {"date": "18-SEP-2021", "narration": "IMPS", "amount": "50000", "balance": "97629.55", "type": None},
+        ]
+        txns, errs, warns = validator.build(rows, pages, {}, "Yes Bank", "YESB")
+        self.assertEqual(errs, [])
+        self.assertEqual(len(txns), 3)
+        self.assertEqual(txns[0]["credits"], 100000.0)
+        self.assertTrue(any("implied opening balance: 97629.55" in w for w in warns))
+
+    def test_single_row_still_requires_type_when_no_opening(self):
         pages = [{"text": "no opening", "tables": []}]
         rows = [{"date": "01/04/2026", "narration": "X", "amount": "10.00", "balance": "90.00", "type": None}]
         _, errs, _ = validator.build(rows, pages, {}, "Test Bank", None)
         self.assertIn("No opening balance", errs[0])
+
+    def test_missing_opening_disambiguated_by_printed_totals(self):
+        pages = [{"text": "Total Debit: 100.00\nTotal Credit: 50.00", "tables": []}]
+        facts = validator.pdf_facts(pages)
+        rows = [
+            {"date": "01/04/2026", "narration": "ATM", "amount": "100.00", "balance": "900.00", "type": None},
+            {"date": "02/04/2026", "narration": "DEP", "amount": "50.00", "balance": "950.00", "type": None},
+        ]
+        txns, errs, _ = validator.build(rows, pages, facts, "Test Bank", None)
+        self.assertEqual(errs, [])
+        self.assertEqual(txns[0]["debits"], 100.0)
+        self.assertEqual(txns[1]["credits"], 50.0)
 
 
 class AgentTests(unittest.TestCase):
@@ -148,6 +193,130 @@ class AgentTests(unittest.TestCase):
         guidance = agent.table_guidance(pages)
         self.assertIn("Transaction tables were detected. Parse the tables.", guidance)
         self.assertNotIn("DO NOT USE TABLES", guidance)
+
+    def test_comments_with_balances_not_flagged_as_hardcoded(self):
+        pages = [{"text": "Opening Balance: 1000.00\n01/04/2026 TEST 100.00 900.00", "tables": []}]
+        facts = validator.pdf_facts(pages)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            pages_file = tmp_path / "pages.json"
+            pages_file.write_text(json.dumps(pages), encoding="utf-8")
+            pat_ok = tmp_path / "p_ok.py"
+            pat_ok.write_text(
+                "import re\n"
+                "def parse(pages):\n"
+                "    # Example balance: 900.00 in a comment must NOT fail hardcode check\n"
+                "    m = re.search(r'(\\d{2}/\\d{2}/\\d{4})\\s+(\\w+)\\s+(\\d+\\.\\d{2})\\s+(\\d+\\.\\d{2})', pages[0]['text'])\n"
+                "    return [{'date': m[1], 'narration': m[2], 'amount': m[3], 'balance': m[4], 'type': 'DR'}]\n",
+                encoding="utf-8",
+            )
+            _, errs_ok, _, kind_ok = agent.check(pat_ok, pages_file, pages, facts, "Test", None)
+            self.assertEqual(errs_ok, [])
+            self.assertIsNone(kind_ok)
+
+            pat_bad = tmp_path / "p_bad.py"
+            pat_bad.write_text(
+                "import re\n"
+                "def parse(pages):\n"
+                "    return [{'date': '01/04/2026', 'narration': 'TEST', 'amount': '100.00', 'balance': '900.00', 'type': 'DR'}]\n",
+                encoding="utf-8",
+            )
+            _, _, _, kind_bad = agent.check(pat_bad, pages_file, pages, facts, "Test", None)
+            self.assertEqual(kind_bad, "rules")
+
+    def test_infer_types_from_layout_text(self):
+        layout = (
+            "Date       Description          Debit      Credit     Balance\n"
+            "03/04/2024 UPI 1234             2,600.00              10,053.22\n"
+            "10/04/2024 UPI 5678                        1,000.00   11,053.22\n"
+            "10/04/2024 UPI 9999             1,000.00               9,812.22\n"
+        )
+        pages = [{"text": "\n".join(" ".join(x.split()) for x in layout.splitlines()),
+                  "layout_text": layout, "tables": []}]
+        rows = agent.balance_rows(pages)
+        self.assertEqual(rows[0]["type"], "DR")
+        self.assertEqual(rows[1]["type"], "CR")
+        self.assertEqual(rows[2]["type"], "DR")
+
+    def test_empty_error_includes_dated_lines_and_generic_handles_integer_amounts(self):
+        layout = (
+            "Date        Particulars                   Withdrawals  Deposits  Balance\n"
+            "18-SEP-2021                               100000                 197629.55\n"
+            "            WDL TFR\n"
+            "18-SEP-2021 IMPS126112650956YESB0000176   50000                  147629.55\n"
+            "18-SEP-2021 IMPS126112651292YESB0000176                50000     197629.55\n"
+        )
+        pages = [{"text": "\n".join(" ".join(x.split()) for x in layout.splitlines()),
+                  "layout_text": layout, "tables": []}]
+        rows = agent.generic_rows(pages)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0]["amount"], "100000")
+        self.assertEqual(rows[0]["type"], "DR")
+        txns, errs, _ = validator.build(rows, pages, {}, "Yes Bank", "YESB")
+        self.assertEqual(errs, [])
+        self.assertEqual(len(txns), 3)
+        brows = agent.balance_rows(pages)
+        self.assertEqual(len(brows), 3)
+        self.assertEqual(brows[0]["type"], "DR")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            pf = tmp_path / "pages.json"
+            pf.write_text(json.dumps(pages), encoding="utf-8")
+            pat = tmp_path / "empty.py"
+            pat.write_text("import re\ndef parse(pages):\n    return []\n", encoding="utf-8")
+            _, errs, _, kind = agent.check(pat, pf, pages, {}, "Yes", None)
+            self.assertEqual(kind, "empty")
+            self.assertIn("18-SEP-2021 100000 197629.55", errs[0])
+
+    def test_generate_pattern_keeps_fields_progress_over_empty(self):
+        pages = [{"text": "Opening Balance: 147629.55\n18-SEP-2021 IMPS126112651087 50000 97629.55", "tables": []}]
+        facts = validator.pdf_facts(pages)
+        seen_prompts = []
+        replies = [
+            ("```python\nimport re\ndef parse(pages):\n    return []\n```", False),
+            ("```python\nimport re\ndef parse(pages):\n    p = pages[0]['text'].splitlines()[1].split()\n    return [{'date':p[0],'narration':'','cheque':p[1],'amount':p[2],'balance':p[3],'type':'DR'}]\n```", False),
+            ("```python\nimport re\ndef parse(pages):\n    p = pages[0]['text'].splitlines()[1].split()\n    return [{'date':p[0],'narration':p[1],'cheque':p[1],'amount':p[2],'balance':p[3],'type':'DR'}]\n```", False),
+        ]
+
+        def fake_llm(messages, *_args):
+            seen_prompts.append(messages[-1]["content"])
+            return replies.pop(0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            pf = tmp_path / "pages.json"
+            pf.write_text(json.dumps(pages), encoding="utf-8")
+            draft = tmp_path / "draft.py"
+            with patch.object(agent, "ask_llm", side_effect=fake_llm), \
+                 patch.object(agent, "LOG_DIR", tmp_path), \
+                 patch.object(agent, "AGENT_JSON_DIR", tmp_path):
+                txns, _ = agent.generate_pattern(
+                    "yes.pdf", pages, facts, "Yes", None, pf, draft, "EMPTY", 1000)
+        self.assertEqual(len(txns), 1)
+        self.assertIn("missing or unreadable", seen_prompts[2])
+
+    def test_layout_profile_detects_dates_integers_footers_and_columns(self):
+        layout = (
+            "YES BANK STATEMENT\n"
+            "Date        Particulars                   Withdrawals  Deposits  Balance\n"
+            "18-SEP-2021                               100000                 197629.55\n"
+            "Page 1 of 2\n"
+        )
+        layout2 = (
+            "YES BANK STATEMENT\n"
+            "Date        Particulars                   Withdrawals  Deposits  Balance\n"
+            "19-SEP-2021 IMPS                          50000                  147629.55\n"
+            "Page 2 of 2\n"
+        )
+        pages = [
+            {"text": "\n".join(" ".join(x.split()) for x in layout.splitlines()), "layout_text": layout, "tables": []},
+            {"text": "\n".join(" ".join(x.split()) for x in layout2.splitlines()), "layout_text": layout2, "tables": []},
+        ]
+        profile = agent.layout_profile(pages, {})
+        self.assertIn(r"\d{2}-[A-Za-z]{3}-\d{4}", profile)
+        self.assertIn(r"[\d,]+(?:\.\d{1,2})?", profile)
+        self.assertIn("YES BANK STATEMENT", profile)
+        self.assertIn("layout_text", profile)
 
     def test_save_run_artifacts_outside_root(self):
         with tempfile.TemporaryDirectory() as tmp:

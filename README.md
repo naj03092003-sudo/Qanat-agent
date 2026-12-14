@@ -57,7 +57,7 @@ Record and run PDF regression checks (`tests/`):
 - `AGENT_API_KEY`: API key required in `X-API-Key` header for `/extract` (set this in production).
 - `AGENT_HOST`, `AGENT_PORT`, `AGENT_THREADS`, `MAX_UPLOAD_BYTES`: server binding, Waitress thread count, and upload size limit (default 25 MiB).
 - `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`, `LLM_THINKING=1`: OpenAI-compatible vLLM endpoint and model settings.
-- `MAX_ATTEMPTS` (default `20`), `MAX_SECONDS` (default `1900`), `MAX_STALL` (default `5`): repair loop budget.
+- `MAX_ATTEMPTS` (default `50`), `MAX_SECONDS` (default `3600`), `MAX_STALL` (default `15`): repair loop budget.
 - `PDF_PASSWORD`: optional default PDF password for CLI/regression runs.
 
 The agent runs LLM-generated Python when learning new layouts: run inside a container with network restrictions.

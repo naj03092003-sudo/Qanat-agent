@@ -31,9 +31,9 @@ AGENT_JSON_DIR = ROOT / "agent_json"
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://45.194.2.101:9004/v1")
 LLM_MODEL = os.getenv("LLM_MODEL", "Qwen/Qwen3.5-9B")
 THINKING = os.getenv("LLM_THINKING") == "1"
-MAX_ATTEMPTS = int(os.getenv("MAX_ATTEMPTS", "20"))
-MAX_SECONDS = int(os.getenv("MAX_SECONDS", "1900"))
-MAX_STALL = int(os.getenv("MAX_STALL", "5"))  # attempts in a row with no extra accepted rows
+MAX_ATTEMPTS = int(os.getenv("MAX_ATTEMPTS", "50"))
+MAX_SECONDS = int(os.getenv("MAX_SECONDS", "3600"))
+MAX_STALL = int(os.getenv("MAX_STALL", "15"))  # attempts in a row with no extra accepted rows
 BANKS = {"UTIB": "Axis", "KKBK": "Kotak", "HDFC": "HDFC", "ICIC": "ICICI", "SBIN": "SBI",
          "PUNB": "PNB", "BARB": "BOB", "CNRB": "Canara", "UBIN": "Union", "IDFB": "IDFC",
          "INDB": "IndusInd", "YESB": "Yes", "FDRL": "Federal", "KARB": "Karnataka",
@@ -60,7 +60,7 @@ OUTPUT: one complete Python file in a ```python block. No explanation.
 
 CONTRACT
 def parse(pages):
-    # pages: list of {"text": str, "tables": [table, ...]}, one per PDF page.
+    # pages: list of {"text": str, "tables": [table, ...], "layout_text": str (when tables empty)}, one per PDF page.
     # A table is a list of rows. A row is a LIST of cells (str or None): use row[3], never row.get().
     # Return one dict per transaction, values copied exactly as printed (strings):
     #   "date", "narration", "cheque" (or None), "amount", "balance", "type" ("DR", "CR" or None)
@@ -68,7 +68,8 @@ def parse(pages):
 HARD RULES (the file is rejected if broken)
 1. The only import allowed is `import re`.
 2. No try/except. No file, network, eval or exec.
-3. No dates, amounts, balances or narrations copied from the statement into the code.
+3. No dates, amounts, balances or narrations copied from the statement into code or comments.
+4. Keep code concise (under 60 lines) with minimal comments.
 
 METHOD, in this order
 1. SOURCE. If the tables contain the transactions, use the tables. Use page text only if the tables
@@ -85,7 +86,7 @@ TEXT LAYOUTS
 Never use line.split() to find columns: narration contains spaces. Match each transaction line from
 both ends with one regex, and adapt this template to the real layout:
 
-    FIRST = re.compile(r"^(\d{2}-\d{2}-\d{4})\s+(.*?)\s*([\d,]+\.\d{2})\s+([\d,]+\.\d{2}(?:\((?:Cr|Dr)\))?)$")
+    FIRST = re.compile(r"^(\d{2}-(?:\d{2}|[A-Za-z]{3})-\d{4})\s+(.*?)\s*([\d,]+(?:\.\d{2})?)\s+([\d,]+\.\d{2}(?:\((?:Cr|Dr)\))?)$")
     rows = []
     for page in pages:
         current = None                      # ignores page headers
@@ -95,7 +96,8 @@ both ends with one regex, and adapt this template to the real layout:
             if m:
                 date, middle, amount, balance = m.groups()
                 ref = re.search(r"([A-Z]+-?\d{6,})$", middle)
-                current = {"date": date, "narration": middle[:ref.start()] if ref else middle,
+                narration = middle[:ref.start()].strip() if ref and ref.start() > 0 else middle
+                current = {"date": date, "narration": narration or date,
                            "cheque": ref[1] if ref else None, "amount": amount,
                            "balance": balance, "type": None}
                 rows.append(current)
@@ -105,6 +107,7 @@ both ends with one regex, and adapt this template to the real layout:
                 current["narration"] += " " + line
     return rows
 If extraction glued two transactions onto one line, split the text at every transaction date first.
+Leave "type": None on rows 2+ unless a DR/CR column/marker is explicitly printed; never guess "DR"/"CR" on every row.
 
 FIXING A FAILURE
 The validator names the first bad row and shows nearby text. Find the cause in that text (wrong
@@ -113,14 +116,19 @@ parts that already work. Make it general: the same code must work on next month'
 
 # One focused instruction per failure type.
 HINTS = {
-    "empty": "Nothing was extracted. Check the data source (tables or text) and the date pattern "
-             "against the sample.",
-    "rules": "Fix the broken hard rule. Do not work around it.",
+    "empty": "Your parser extracted 0 rows. Adapt the date format (e.g. \\d{2}-[A-Za-z]{3}-\\d{4} "
+             "for 18-SEP-2021) and amount format (decimals may be omitted, e.g. 50000) to match "
+             "the sample lines shown.",
+    "rules": "Fix the broken hard rule. Keep code under 60 lines with minimal comments, and never "
+             "copy sample numbers, dates, or balances into code or comments.",
     "crash": "Fix the exact error shown. Check row length before indexing.",
     "fields": "Check the column mapping or regex groups for the row shown.",
-    "balance": "Look at the text near the bad row: a transaction is missing or merged, or amount, "
-               "balance or debit/credit is read from the wrong column.",
-    "opening": "Set type to DR or CR from the debit/credit column or printed marker.",
+    "balance": "Look at the text near the bad row: a transaction is missing/merged, narration or "
+               "amount/balance is from the wrong column, or 'type' was guessed wrong (leave "
+               "'type': None on rows 2+ unless printed explicitly).",
+    "opening": "No opening balance is printed before row 1, so set 'type' to 'DR' or 'CR' on row 1 "
+               "(from page.get('layout_text') Debit/Withdrawal vs Credit/Deposit column alignment, "
+               "or row 1 keywords). Leave 'type': None on rows 2+ unless printed explicitly.",
     "totals": "Rows are missing or extra. Check all pages, and exclude summary and total lines.",
 }
 
@@ -230,6 +238,15 @@ def read_pdf(path, password):
         raise PDFReadError(f"could not read the PDF (check the file or password): {type(e).__name__}") from e
 
 
+def _attach_layout_text(pdf, pages, password):
+    """Populate layout-preserved text on tableless pages so column alignment stays visible."""
+    need = [i for i, p in enumerate(pages) if not p["tables"] and "layout_text" not in p]
+    if not need:
+        return
+    with pdfplumber.open(pdf, password=password or "") as doc:
+        for i in need:
+            raw = doc.pages[i].filter(upright).extract_text(layout=True) or ""
+            pages[i]["layout_text"] = re.sub(r"\(cid:\d+\)", "", raw).replace("\x02", "-")
 def detect_bank(pages, given):
     """The statement's own bank, using explicit override first, then IFSC/printed name."""
     all_text = "\n".join(p["text"] for p in pages)
@@ -273,7 +290,7 @@ def sample(pages):
 ROW = re.compile(
     r"^(?:[A-Z0-9:.]{1,12}\s+)??"  # a short page artifact before the date
     r"(\d{1,2}[-/. ](?:\d{1,2}|[A-Za-z]{3})[-/. ]\d{2,4}|\d{4}-\d{2}-\d{2})\s+(.*?)\s*"
-    r"([\d,]+\.\d{2})(?:\s*\(?(Cr|Dr)\b\)?)?\s+(-?[\d,]+\.\d{2}(?:\s*\(?(?:Cr|Dr)\b\)?)?)$", re.I)
+    r"([\d,]+(?:\.\d{1,2})?)(?:\s*\(?(Cr|Dr)\b\)?)?\s+(-?[\d,]+\.\d{2}(?:\s*\(?(?:Cr|Dr)\b\)?)?)$", re.I)
 NOT_NARRATION = re.compile(
     r"^(balance (brought|carried) forward|opening balance|closing balance|total\b|grand total|"
     r"statement summary|transaction details)|page \d+ (of|/) ?\d+", re.I)
@@ -282,21 +299,34 @@ NOT_NARRATION = re.compile(
 def generic_rows(pages):
     """Built-in reader for the common layout: a line 'date description amount balance', followed
     by wrapped description lines. Not bank specific; the validator decides whether it is right."""
-    rows = []
+    rows, pending = [], []
     for page in pages:
         current = None  # so page headers never enter a narration
-        for line in page["text"].splitlines():
-            line = line.strip()
+        lines = [x.strip() for x in page["text"].splitlines()]
+        start = next((i + 1 for i, x in enumerate(lines) if column_header(x)), 0)
+        pending = []
+        for line in lines[start:]:
+            if not line or re.search(r"\bpage \d+ (of|/) ?\d+", line, re.I):
+                continue
             m = ROW.match(line)
             if m:
                 day, text, amount, kind, balance = m.groups()
-                current = {"date": day, "narration": text, "cheque": None, "amount": amount,
+                narr = text or " ".join(pending)
+                pending = []
+                current = {"date": day, "narration": narr, "cheque": None, "amount": amount,
                            "balance": balance, "type": kind}
                 rows.append(current)
-            elif NOT_NARRATION.search(line):
-                current = None
-            elif current and line:
-                current["narration"] += " " + line
+            elif NOT_NARRATION.search(line) or column_header(line):
+                current, pending = None, []
+            elif current:
+                current["narration"] = (current["narration"] + " " + line).strip()
+            else:
+                pending.append(line)
+        for r in rows:
+            if not r["narration"]:
+                r["narration"] = r["date"]
+    if rows and not rows[0]["type"]:
+        _infer_types_from_layout(pages, rows)
     return rows
 
 
@@ -391,6 +421,10 @@ LOOSE_DATE = re.compile(
     r"\1(?:\d{4}|\d{2})(?![\d.,]))", re.I)
 
 
+END_PAIR = re.compile(
+    r"(?<![\w.,])([\d,]+(?:\.\d{1,2})?)\s+(-?[\d,]+\.\d{2}(?:\s*\(?(?:Cr|Dr)\b\)?)?)$", re.I)
+
+
 def balance_rows(pages):
     """Built-in reader for unknown layouts. A transaction line carries at least two money values:
     the last is the balance, the nearest non-zero one before it is the amount. Column order of
@@ -401,7 +435,9 @@ def balance_rows(pages):
         start = next((i + 1 for i, x in enumerate(text) if column_header(x)), 0)
         lines += [(x, i == 0) for i, x in enumerate(text[start:])
                   if not re.search(r"\bpage \d+ (of|/) ?\d+", x, re.I)]
-    anchors = [x for x, _ in lines if len(MONEY.findall(x)) >= 2 and not NOT_NARRATION.search(x)]
+    anchors = [x for x, _ in lines
+               if (len(MONEY.findall(x)) >= 2 or (LOOSE_DATE.search(x[:30]) and END_PAIR.search(x)))
+               and not NOT_NARRATION.search(x)]
     if not anchors:
         return []
     # does the money line open a transaction (narration follows) or close it (narration before)?
@@ -416,6 +452,11 @@ def balance_rows(pages):
         found = list(MONEY.finditer(line))
         if len(found) >= 2:
             values = [m[0] for m in found]
+        elif (m_pair := END_PAIR.search(line)) and (not opens or LOOSE_DATE.search(line[:30])):
+            values = [m_pair[1], m_pair[2]]
+        else:
+            values = None
+        if values:
             amount = next((v for v in reversed(values[:-1]) if re.search(r"[1-9]", v)), values[-2])
             text = " ".join(block + [line]) if not opens else line
             day = LOOSE_DATE.search(text)
@@ -438,7 +479,36 @@ def balance_rows(pages):
         elif current:
             current["narration"] += " " + line
     learn_columns(rows)
+    if rows and not rows[0]["type"]:
+        _infer_types_from_layout(pages, rows)
     return rows
+
+
+def _infer_types_from_layout(pages, rows):
+    """For borderless Debit/Credit layouts without opening balance, use layout_text column X-offset."""
+    debit_mid = credit_mid = None
+    for page in pages:
+        ltext = page.get("layout_text") or ""
+        if not ltext:
+            continue
+        for line in ltext.splitlines():
+            m_dr = re.search(r"\b(?:Debits?|Withdrawals?)\b", line, re.I)
+            m_cr = re.search(r"\b(?:Credits?|Deposits?)\b", line, re.I)
+            if m_dr and m_cr and re.search(r"\bBalance\b", line, re.I):
+                debit_mid = (m_dr.start() + m_dr.end()) / 2
+                credit_mid = (m_cr.start() + m_cr.end()) / 2
+            elif debit_mid is not None and credit_mid is not None:
+                for row in rows:
+                    if row["type"]:
+                        continue
+                    if row["date"] in line and row["amount"] in line and row["balance"] in line:
+                        m_amt = re.search(rf"(?<!\d){re.escape(row['amount'])}(?!\d)", line)
+                        if m_amt:
+                            pos = (m_amt.start() + m_amt.end()) / 2
+                            row["type"] = "DR" if abs(pos - debit_mid) <= abs(pos - credit_mid) else "CR"
+                            break
+        if rows and rows[0]["type"]:
+            break
 
 
 def learn_columns(rows):
@@ -497,6 +567,71 @@ def parse(pages):
 '''
 
 
+def layout_profile(pages, facts):
+    """Pre-compute concrete layout facts so the LLM does not guess date/amount/column rules."""
+    notes = []
+    dlines = [ln.strip() for p in pages for ln in dated_lines(p)]
+    if dlines:
+        date_specs = (
+            (r"^\d{2}/\d{2}/\d{4}\b", r"\d{2}/\d{2}/\d{4}"),
+            (r"^\d{2}-\d{2}-\d{4}\b", r"\d{2}-\d{2}-\d{4}"),
+            (r"^\d{2}-[A-Za-z]{3}-\d{4}\b", r"\d{2}-[A-Za-z]{3}-\d{4}"),
+            (r"^\d{2}\s+[A-Za-z]{3}\s+\d{4}\b", r"\d{2}\s+[A-Za-z]{3}\s+\d{4}"),
+            (r"^\d{4}-\d{2}-\d{2}\b", r"\d{4}-\d{2}-\d{2}"),
+        )
+        matched_re = next((rx for pat, rx in date_specs if any(re.match(pat, x) for x in dlines[:8])), None)
+        has_int_amt = any(re.search(r"\s\d[\d,]*\s+-?[\d,]+\.\d{2}", x) for x in dlines[:15])
+        amt_rx = r"[\d,]+(?:\.\d{1,2})?" if has_int_amt else r"[\d,]+\.\d{2}"
+        if matched_re:
+            notes.append(f"- Detected date regex: `{matched_re}` (example: `{dlines[0].split()[0]}`).")
+        notes.append(f"- Detected amount regex: `{amt_rx}`" +
+                     (" (note: decimals may be omitted on amounts)." if has_int_amt else "."))
+        notes.append("- Sample transaction lines:\n  " + "\n  ".join(dlines[:4]))
+
+    if len(pages) >= 2:
+        counts = {}
+        for p in pages:
+            seen_p = set()
+            for raw in p["text"].splitlines():
+                s = raw.strip()
+                if not s or LOOSE_DATE.match(s):
+                    continue
+                norm = re.sub(r"\d+", "#", s)
+                if norm not in seen_p:
+                    seen_p.add(norm)
+                    counts[norm] = counts.get(norm, [0, s])[0] + 1, counts.get(norm, [0, s])[1]
+        repeated = [orig for cnt, orig in counts.values() if cnt >= 2][:5]
+        if repeated:
+            notes.append("- Repeated page headers/footers (flush any pending transaction BEFORE setting "
+                         f"`current = None` on these): {repeated!r}")
+
+    if facts.get("opening") is not None:
+        notes.append(f"- Opening balance is printed ({facts['opening']}), so leave `'type': None` "
+                     "unless a DR/CR column is explicitly printed.")
+    else:
+        has_cols = any(
+            re.search(r"\b(?:Debits?|Withdrawals?)\b", ln, re.I)
+            and re.search(r"\b(?:Credits?|Deposits?)\b", ln, re.I)
+            and re.search(r"\bBalance\b", ln, re.I)
+            for p in pages for ln in (p.get("layout_text") or "").splitlines()
+        )
+        if has_cols:
+            notes.append(
+                "- NO opening balance is printed. Use `page.get('layout_text', '')` on page 1 to set "
+                "`'type'` for row 1 from the Debit/Withdrawal vs Credit/Deposit column position "
+                "(leave `'type': None` on rows 2+):\n"
+                "```python\n"
+                "# Find header column centers in layout_text:\n"
+                "m_dr = re.search(r'\\b(?:Debits?|Withdrawals?)\\b', ln, re.I)\n"
+                "m_cr = re.search(r'\\b(?:Credits?|Deposits?)\\b', ln, re.I)\n"
+                "# On row 1's layout line, compare amount midpoint (m.start()+m.end())/2 to dr_mid vs cr_mid\n"
+                "```")
+        else:
+            notes.append("- NO opening balance is printed, so row 1 MUST set `'type'` to `'DR'` or `'CR'`. "
+                         "Leave `'type': None` on rows 2+ unless explicitly printed.")
+    return "\n".join(notes)
+
+
 def table_guidance(pages):
     typed = sum(1 for p in pages for x in p["text"].splitlines() if TYPED_END.search(x.strip()))
     if typed >= 2:
@@ -508,11 +643,23 @@ def table_guidance(pages):
     in_tables = sum(1 for p in pages for t in p["tables"] for row in t
                     if row and LOOSE_DATE.match(str(row[0] or "").strip()))
     if dated and in_tables < 0.9 * dated:
+        layout_note = ""
+        for p in pages:
+            lt = p.get("layout_text") or ""
+            for ln in lt.splitlines():
+                if (re.search(r"\b(?:Debits?|Withdrawals?)\b", ln, re.I)
+                        and re.search(r"\b(?:Credits?|Deposits?)\b", ln, re.I)
+                        and re.search(r"\bBalance\b", ln, re.I)):
+                    layout_note = (" Note: page['layout_text'] preserves horizontal Debit/Credit "
+                                   "column spacing—use it if rows lack explicit DR/CR markers.")
+                    break
+            if layout_note:
+                break
         return (f"DO NOT USE TABLES: they contain only {in_tables} of about {dated} transactions. "
                 "Parse page['text'] line by line. A transaction starts at a line beginning with a "
                 "date and ending with amount and balance; the lines after it are its narration. "
-                "Stop appending at balance brought/carried forward, total and page footer lines, "
-                "so page headers and footers never enter a narration.")
+                "Stop appending (set current=None WITHOUT dropping already-appended rows) at balance "
+                "brought/carried forward, total, and page header/footer lines." + layout_note)
     found = []
     for p, page in enumerate(pages, 1):
         for t, table in enumerate(page["tables"], 1):
@@ -597,17 +744,40 @@ def check(path, pages_file, pages, facts, bank, ifsc):
     except subprocess.TimeoutExpired:
         return [], ["The code ran longer than 60 seconds."], [], "crash"
     if p.returncode != 0 or "<<<JSON>>>" not in p.stdout:
-        return [], ["The code crashed:\n" + p.stderr[-1500:]], [], "crash"
+        err = p.stderr[-1500:]
+        m_ln = re.findall(r'File ".*?", line (\d+)', err)
+        if m_ln:
+            ln_no = int(m_ln[-1])
+            src_lines = code.splitlines()
+            lo, hi = max(1, ln_no - 2), min(len(src_lines), ln_no + 2)
+            snippet = "\n".join(f"  {k}: {src_lines[k - 1]}" for k in range(lo, hi + 1))
+            err = f"{err}\nOffending code around line {ln_no}:\n{snippet}"
+        return [], ["The code crashed:\n" + err], [], "crash"
     rows = json.loads(p.stdout.rsplit("<<<JSON>>>", 1)[1])
     txns, errors, warnings = build(rows, pages, facts, f"{bank} Bank", ifsc)
     if rows and isinstance(rows, list) and all(isinstance(r, dict) for r in rows):
-        if any(len(str(r.get("balance"))) >= 6 and str(r.get("balance")) in code for r in rows):
-            return [], ["Hard rules broken: statement values are hard-coded in the file."], [], "rules"
+        try:
+            exec_code = ast.unparse(ast.parse(code))  # ignore comments when checking hardcoded literals
+        except SyntaxError:
+            exec_code = code
+        hardcoded = next((str(r.get("balance")) for r in rows
+                          if len(str(r.get("balance"))) >= 6 and str(r.get("balance")) in exec_code), None)
+        if hardcoded:
+            return [], [f"Hard rules broken: statement value '{hardcoded}' is hard-coded in the code."], [], "rules"
     if not errors:
         return txns, errors, warnings, None
     message = errors[0]
     if message.startswith("parse() must"):
         kind = "empty"
+        sample_rows = [ln.strip() for p in pages for ln in dated_lines(p)][:5]
+        extra_hint = ""
+        if sample_rows and re.search(r"\\d\{2\}[-/]\\d\{2\}[-/]\\d\{4\}", code) and any(
+                re.match(r"^\d{2}[-/ ][A-Za-z]{3}[-/ ]\d{2,4}", s) for s in sample_rows):
+            extra_hint = ("\nNOTE: Your regex uses numeric months (\\d{2}-\\d{2}-\\d{4}), which "
+                          "cannot match month names like '18-SEP-2021'. Use \\d{2}-[A-Za-z]{3}-\\d{4}!")
+        if sample_rows:
+            errors = [message + extra_hint + "\nSample transaction lines from PDF (check date & amount format):\n"
+                      + "\n".join(sample_rows)]
     elif "missing or unreadable" in message:
         kind = "fields"
     elif "No opening balance" in message:
@@ -664,12 +834,30 @@ def generate_pattern(source_name, pages, facts, bank, ifsc, pages_file, draft, a
                      max_tokens):
     """Bounded write -> check -> repair loop. Return (txns, warnings) and leave code in draft."""
     deadline = time.monotonic() + MAX_SECONDS
+    profile = layout_profile(pages, facts)
     start = [{"role": "system", "content": SYSTEM},
              {"role": "user", "content": f"Write parse(pages) for this statement.\n\n"
-              f"{table_guidance(pages)}\n\nStatement sample:\n{sample(pages)}"}]
+              f"{table_guidance(pages)}\n\nLayout profile:\n{profile}\n\n"
+              f"Statement sample:\n{sample(pages)}"}]
     best = None  # {"code", "rows", "report", "kind"}: highest accepted rows so far
     last = None  # most recent checked attempt, so stall>=2 never hides fresh crashes
-    seen, stall, truncations, duplicate = set(), 0, 0, False
+    seen, seen_errors, stall, truncations, duplicate = set(), [], 0, 0, False
+
+    def remember_error(kind, report):
+        lines = [ln.strip() for ln in (report or "").splitlines() if ln.strip()]
+        if kind == "crash" and len(lines) > 1:
+            summary = next((ln for ln in reversed(lines) if not ln.startswith(("Offending code", "  "))), lines[0])
+        else:
+            summary = lines[0] if lines else ""
+        head = (kind, summary[:160])
+        if head not in seen_errors:
+            seen_errors.append(head)
+
+    def score(item):
+        if item is None:
+            return (-1, -1)
+        tier = 2 if item["rows"] > 0 else (1 if item["kind"] in ("fields", "opening", "balance", "totals") else 0)
+        return (item["rows"], tier)
 
     if draft.exists():  # resume earlier work instead of starting from zero
         txns, errors, warnings, kind = check(draft, pages_file, pages, facts, bank, ifsc)
@@ -677,8 +865,10 @@ def generate_pattern(source_name, pages, facts, bank, ifsc, pages_file, draft, a
             return txns, warnings
         code = draft.read_text(encoding="utf-8")
         seen.add(fingerprint(code))
-        last = {"code": code, "rows": len(txns), "report": "\n".join(errors[:5])[:2500], "kind": kind}
-        if txns:
+        report = "\n".join(errors[:5])[:2500]
+        remember_error(kind, report)
+        last = {"code": code, "rows": len(txns), "report": report, "kind": kind}
+        if score(last)[1] > 0:
             best = last
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -689,19 +879,25 @@ def generate_pattern(source_name, pages, facts, bank, ifsc, pages_file, draft, a
         if anchor:
             feedback = (f"{anchor['rows']} rows passed, then it failed:\n{anchor['report']}\n\n"
                         f"What to check: {HINTS[anchor['kind']]}")
-            if duplicate or stall >= 2:  # stuck: drop the old code so the model is not anchored
-                extra = ""
-                if last and last is not anchor:
-                    extra = (f"\n\nYour most recent rewrite also failed ({last['rows']} rows, "
-                             f"{last['kind']}):\n{last['report'][:1200]}\n"
-                             f"Hint: {HINTS[last['kind']]}")
+            avoid = ""
+            if len(seen_errors) > 1 or (duplicate or stall >= 2):
+                avoid_lines = "\n".join(f"- [{k}] {msg}" for k, msg in seen_errors[-5:])
+                avoid = f"\n\nFailures already seen (DO NOT repeat these mistakes):\n{avoid_lines}"
+            extra = ""
+            if last and last is not anchor:
+                extra = (f"\n\nYour most recent attempt also failed ({last['rows']} rows, "
+                         f"{last['kind']}):\n{last['report'][:1200]}\n"
+                         f"Hint: {HINTS[last['kind']]}")
+            reset_needed = duplicate or (score(anchor) == (0, 0)) or stall >= 3
+            if reset_needed:  # stuck with no rows or stalled 3x: switch strategy cleanly
                 messages = start + [{"role": "user", "content":
-                    f"Earlier parsers failed like this:\n{feedback}{extra}\n\nWrite a new parser "
-                    "with a different way of finding rows (tables vs text, or a different row boundary)."}]
+                    f"Earlier parsers failed like this:\n{feedback}{extra}{avoid}\n\n"
+                    "Write a new, concise parser (<60 lines, no verbose comments) using a different "
+                    "strategy (tables vs text/layout_text, or a different row boundary)."}]
             else:
                 messages = start + [
                     {"role": "assistant", "content": f"```python\n{anchor['code']}\n```"},
-                    {"role": "user", "content": feedback + "\n\nReply with the complete fixed file."}]
+                    {"role": "user", "content": feedback + extra + avoid + "\n\nReply with the complete fixed file."}]
         print(f"{bank}: attempt {attempt}/{MAX_ATTEMPTS}")
         temperature = min(0.1 + 0.2 * stall, 0.8)  # precise first, more varied only when stuck
         reply, truncated = ask_llm(messages, max_tokens, api_key, temperature, deadline)
@@ -729,10 +925,11 @@ def generate_pattern(source_name, pages, facts, bank, ifsc, pages_file, draft, a
         if not errors:
             return txns, warnings
         append_file_log(source_name, f"attempt {attempt}: {len(txns)} rows, {kind}\n{report}")
+        remember_error(kind, report)
         last = {"code": code, "rows": len(txns), "report": report, "kind": kind}
-        improved = best is None or len(txns) > best["rows"]
+        improved = score(last) > score(best)
         stall = 0 if improved else stall + 1
-        if best is None or len(txns) >= best["rows"]:  # on a tie, keep the newer report
+        if score(last) >= score(best):  # on a tie, keep the newer report
             best = last
         draft.write_text(best["code"], encoding="utf-8")
 
@@ -783,19 +980,24 @@ def extract_statement(pdf, bank="", password=None, api_key="EMPTY", max_tokens=N
                         print(f"Reused {path.name}")
                         break
                 if txns is None:
+                    _attach_layout_text(pdf, pages, password)
+                    pages_file.write_text(json.dumps(pages), encoding="utf-8")
                     draft = folder / f"{slug}_draft_{artifact_paths(source_name)['stem']}.py"
                     try:
                         txns, warnings = generate_pattern(
                             source_name, pages, facts, name, ifsc, pages_file, draft, api_key,
-                            max_tokens or (8000 if THINKING else 3000))
+                            max_tokens or (8000 if THINKING else 4500))
                     except (AgentError, requests.RequestException) as e:
+                        reader_errs = []
                         for label, reader in READERS:  # backup: JSON only, no pattern file
                             rows, errors, warn = build(globals()[reader](pages), pages, facts,
                                                        f"{name} Bank", ifsc)
                             if not errors:
                                 txns, pattern, warnings = rows, label, warn
                                 break
+                            reader_errs.append(f"{label}: {errors[0].splitlines()[0][:120]}")
                         if txns is None:
+                            append_file_log(source_name, "fallback readers failed: " + "; ".join(reader_errs))
                             raise
                         append_file_log(source_name, f"no pattern generated: {e}")
                         print(f"No pattern generated: {str(e)[:200]}")

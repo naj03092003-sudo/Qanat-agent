@@ -1,7 +1,7 @@
 {
   "source_pdf": "Singapore_statement.pdf",
   "status": "passed",
-  "updated_at": "2026-12-14T07:32:45.916554+00:00",
+  "updated_at": "2026-12-14T08:38:48.374421+00:00",
   "pattern": "dbs_pattern_1.py",
   "transaction_count": 29,
   "warnings": [],
