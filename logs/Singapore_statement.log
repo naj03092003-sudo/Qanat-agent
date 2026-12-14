@@ -21,3 +21,16 @@ TO: AISG E-COMMERCE PRIVATE LIMITED
 2026090590830000015953085
 OTHER
 PASS pattern=dbs_pattern_1.py; rows=29
+
+--- run started 2026-12-14T06:50:44.933688+00:00 ---
+PASS pattern=dbs_pattern_1.py; rows=29
+
+--- run started 2026-12-14T06:51:20.474671+00:00 ---
+attempt 1: 0 rows, crash
+The code crashed:
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+  File "D:\qanat_agent\bank_agent_port9696\patterns\dbs_draft_Singapore_statement.py", line 26, in parse
+    if float(bal) != (last_balance + float(amt) if "Deposit" in desc or "Interest" in desc else last_balance - float(amt)):
+                                                                                                ~~~~~~~~~~~~~^~~~~~~~~~~~
+TypeError: unsupported operand type(s) for -: 'str' and 'float'

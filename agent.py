@@ -30,8 +30,8 @@ AGENT_JSON_DIR = ROOT / "agent_json"
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://45.194.2.101:9004/v1")
 LLM_MODEL = os.getenv("LLM_MODEL", "Qwen/Qwen3.5-9B")
 THINKING = os.getenv("LLM_THINKING") == "1"
-MAX_ATTEMPTS = int(os.getenv("MAX_ATTEMPTS", "8"))
-MAX_SECONDS = int(os.getenv("MAX_SECONDS", "900"))
+MAX_ATTEMPTS = int(os.getenv("MAX_ATTEMPTS", "20"))
+MAX_SECONDS = int(os.getenv("MAX_SECONDS", "1900"))
 MAX_STALL = int(os.getenv("MAX_STALL", "5"))  # attempts in a row with no extra accepted rows
 BANKS = {"UTIB": "Axis", "KKBK": "Kotak", "HDFC": "HDFC", "ICIC": "ICICI", "SBIN": "SBI",
          "PUNB": "PNB", "BARB": "BOB", "CNRB": "Canara", "UBIN": "Union", "IDFB": "IDFC",

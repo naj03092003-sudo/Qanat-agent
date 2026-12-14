@@ -4,7 +4,7 @@ def parse(pages):
     rows, block = [], []
     for page in pages:
         lines = [x.strip() for x in page["text"].splitlines()]
-        head = next((i for i, x in enumerate(lines) if "TRANSACTIONS" in x), 0)
+        head = next((i + 1 for i, x in enumerate(lines) if "Narration" in x and "Balance" in x), 0)
         for line in lines[head:]:
             if not line or re.search(r"Page \d+ of \d+", line):
                 continue

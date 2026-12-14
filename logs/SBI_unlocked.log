@@ -1,0 +1,56 @@
+
+--- run started 2026-12-14T06:55:48.644537+00:00 ---
+attempt 1: 0 rows, crash
+The code crashed:
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+  File "D:\qanat_agent\bank_agent_port9696\patterns\sbi_draft_SBI_unlocked.py", line 17, in parse
+    date_idx = t[0].find("Date")
+               ^^^^^^^^^
+AttributeError: 'list' object has no attribute 'find'
+attempt 2: 1 rows, balance
+Row 2: previous balance 13858.82, this balance 9332.82, so the change is -4526.0, but amount=7000.0 type=DR. A row was skipped or a column is wrong. Row you returned: {'date': '29 AUG 2025', 'narration': '- BY SALARY -', 'cheque': None, 'amount': '7000.00', 'balance': '9332.82', 'type': 'DR'}
+Nearby statement text:
+KVGB/9113897288/Pay
+Date Details Ref No./Cheque Debit Credit Balance
+No
+29 JUL 2025 TRANSFER TO 4897692162094 - 5000.00 - 5034.82
+UPI/DR/100228248114/Mr
+RAKES/BDBL/rakesh.vha/Pay t
+30 JUL 2025 - BY SALARY - 8824.00 13858.82
+01 AUG 2025 - ATM CASH 521309001502 5000.00 - 8858.82
+KANBOOR COMPLEX TIKOT
+01 AUG 2025 TRANSFER TO 4897695162091 - 40.00 - 8818.82
+UPI/DR/100230951476/NWKRTC/YES
+B/q582855100/Pay to
+06 AUG 2025 TRANSFER TO 4897693162093 - 500.00 - 8318.82
+UPI/DR/100236112217/Mr
+attempt 3: reply cut off; raising max_tokens
+attempt 4: 0 rows, fields
+Row 1: date, narration, amount or balance is missing or unreadable: {'date': '15 JUL 2025', 'narration': 'TRANSFER LIFE INSURANCE COM - SBIYA25196073005807995034- R1507240575073058103', 'cheque': None, 'amount': '', 'balance': '18476.82', 'type': 'DR'}
+attempt 5: 0 rows, crash
+The code crashed:
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+  File "D:\qanat_agent\bank_agent_port9696\patterns\sbi_draft_SBI_unlocked.py", line 21, in parse
+    h_words = re.split(r'\s+', header_line.strip())
+                               ^^^^^^^^^^^^^^^^^
+AttributeError: 'int' object has no attribute 'strip'
+attempt 6: 0 rows, crash
+The code crashed:
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+  File "D:\qanat_agent\bank_agent_port9696\patterns\sbi_draft_SBI_unlocked.py", line 41, in parse
+    if tx: rows.append(tx)
+       ^^
+UnboundLocalError: cannot access local variable 'tx' where it is not associated with a value
+attempt 7: 0 rows, crash
+The code crashed:
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+  File "D:\qanat_agent\bank_agent_port9696\patterns\sbi_draft_SBI_unlocked.py", line 16, in parse
+    if last_bal is None or (amt > 0 and float(bal) > float(last_bal) + 0.01) or (amt > 0 and float(bal) < float(last_bal) - 1000):
+                            ^^^^^^^
+TypeError: '>' not supported between instances of 'str' and 'int'
+FAILED: no parser passed within the budget (best 1 rows; last problem: Row 2: previous balance 13858.82, this balance 9332.82, so the change is -4526.0, but amount=7000.0 type=DR. A row was skipped or a column is wrong. Row you returned: {'date': '29 AUG 2025', 'narration': '- BY SALARY -', 'cheque': None, 'amount': '7000.00', 'balance': '9332.82', 'type': 'DR'}
+Nearby). Draft kept: sbi_draft_SBI_unlocked.py
