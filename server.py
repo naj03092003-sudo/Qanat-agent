@@ -61,7 +61,8 @@ def extract():
             app.logger.exception("extraction failed")
             return _failure(source_name, f"{type(e).__name__}: {e}", 500,
                             f"internal extraction error: {type(e).__name__}")
-    return jsonify(xnsTransactions=data["xnsTransactions"], pattern=pattern, warnings=warnings)
+    return jsonify(xnsTransactions=data["xnsTransactions"], pattern=pattern, warnings=warnings,
+                   timings=data.get("_timings", {}))
 
 
 if __name__ == "__main__":

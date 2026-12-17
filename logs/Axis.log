@@ -37,3 +37,20 @@ PASS pattern=axis_pattern_1.py; rows=137
 
 --- run started 2026-12-14T07:13:33.918632+00:00 ---
 PASS pattern=axis_pattern_1.py; rows=137
+
+--- run started 2026-12-16T06:56:30.476184+00:00 ---
+PASS pattern=axis_pattern_1.py; rows=137
+
+--- run started 2026-12-16T06:59:05.722832+00:00 ---
+attempt 1: 0 rows, empty
+parse() must return a non-empty list of dicts.
+Sample transaction lines from PDF (check date & amount format):
+10 15/04/2026 15/04/2026 CLG/102965/230326/Abhyudaya /HGH 1,28,308.00 CR 8,05,621.51 102965 KALINA, MUMBA ( I 2 [ 5 M 6 H 8) ]
+11 15/04/2026 15/04/2026 CLG/102964/230326/Abhyudaya /BANDR 93,989.00 CR 8,99,610.51 102964 KALINA, MUMBA ( I 2 [ 5 M 6 H 8) ]
+13 16/04/2026 16/04/2026 N 01 E / F V T IR /R E E N T D U R R A N K /A U X M O A B R U /M 10 / 622321532/AC 3,000.00 CR 8,99,610.51 KALINA, MUMBAI [MH] (248)
+14 18/04/2026 18/04/2026 CONTAGIOUS ONLI/ 24,178.00 CR 9,23,788.51 KALINA, MUMBAI [MH] (776)
+15 18/04/2026 18/04/2026 CONTAGIOUS ONLI/ 29,138.00 CR 9,52,926.51 KALINA, MUMBAI [MH] (776)
+PASS pattern=utib_pattern_1.py; rows=137
+
+--- run started 2026-12-16T07:00:21.198836+00:00 ---
+PASS pattern=utib_pattern_1.py; rows=137

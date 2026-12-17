@@ -942,12 +942,17 @@ def generate_pattern(source_name, pages, facts, bank, ifsc, pages_file, draft, a
 def extract_statement(pdf, bank="", password=None, api_key="EMPTY", max_tokens=None,
                       source_name=None):
     """Return (data, warnings, pattern_name)."""
+    run_started = time.perf_counter()
+    timings = {"pdf_read_seconds": 0.0, "saved_patterns_seconds": 0.0,
+               "llm_seconds": 0.0, "built_in_seconds": 0.0}
     source_name = source_name or Path(pdf).name
     append_file_log(source_name, f"\n--- run started {now()} ---")
     append_agent_event(source_name, {"event": "run_started", "source_pdf": source_name,
                                      "started_at": now()})
     save_run_artifacts(source_name, "running")
+    pdf_read_started = time.perf_counter()
     pages = read_pdf(pdf, password)
+    timings["pdf_read_seconds"] = round(time.perf_counter() - pdf_read_started, 3)
     if not any(p["text"].strip() for p in pages):
         raise AgentError("the PDF has no text (scanned image); OCR is not supported")
     name, ifsc = detect_bank(pages, bank)
@@ -964,31 +969,39 @@ def extract_statement(pdf, bank="", password=None, api_key="EMPTY", max_tokens=N
         pages_file = Path(tmp) / "pages.json"
         pages_file.write_text(json.dumps(pages), encoding="utf-8")
         txns, pattern, warnings = None, None, []
+        saved_started = time.perf_counter()
         for _, path in saved_patterns():
             rows, errors, warn, _kind = check(path, pages_file, pages, facts, name, ifsc)
             if not errors:
                 txns, pattern, warnings = rows, path.name, warn
                 print(f"Reused {path.name}")
                 break
+        timings["saved_patterns_seconds"] = round(time.perf_counter() - saved_started, 3)
         if txns is None:  # Qwen writes a custom pattern for novel/unseen bank layouts
             with _bank_lock(slug):
                 saved = saved_patterns()
+                saved_started = time.perf_counter()
                 for _, path in saved:
                     rows, errors, warn, _kind = check(path, pages_file, pages, facts, name, ifsc)
                     if not errors:
                         txns, pattern, warnings = rows, path.name, warn
                         print(f"Reused {path.name}")
                         break
+                timings["saved_patterns_seconds"] += round(time.perf_counter() - saved_started, 3)
                 if txns is None:
                     _attach_layout_text(pdf, pages, password)
                     pages_file.write_text(json.dumps(pages), encoding="utf-8")
                     draft = folder / f"{slug}_draft_{artifact_paths(source_name)['stem']}.py"
                     try:
+                        llm_started = time.perf_counter()
                         txns, warnings = generate_pattern(
                             source_name, pages, facts, name, ifsc, pages_file, draft, api_key,
                             max_tokens or (8000 if THINKING else 4500))
+                        timings["llm_seconds"] = round(time.perf_counter() - llm_started, 3)
                     except (AgentError, requests.RequestException) as e:
+                        timings["llm_seconds"] = round(time.perf_counter() - llm_started, 3)
                         reader_errs = []
+                        built_in_started = time.perf_counter()
                         for label, reader in READERS:  # backup: JSON only, no pattern file
                             rows, errors, warn = build(globals()[reader](pages), pages, facts,
                                                        f"{name} Bank", ifsc)
@@ -996,6 +1009,7 @@ def extract_statement(pdf, bank="", password=None, api_key="EMPTY", max_tokens=N
                                 txns, pattern, warnings = rows, label, warn
                                 break
                             reader_errs.append(f"{label}: {errors[0].splitlines()[0][:120]}")
+                        timings["built_in_seconds"] = round(time.perf_counter() - built_in_started, 3)
                         if txns is None:
                             append_file_log(source_name, "fallback readers failed: " + "; ".join(reader_errs))
                             raise
@@ -1008,8 +1022,12 @@ def extract_statement(pdf, bank="", password=None, api_key="EMPTY", max_tokens=N
                         pattern = final.name
                         print(f"Saved {final}")
 
+    timings["total_seconds"] = round(time.perf_counter() - run_started, 3)
+    timings["route"] = "saved_pattern" if pattern and (ROOT / "patterns" / pattern).exists() else \
+        ("llm" if timings["llm_seconds"] and not timings["built_in_seconds"] else "built_in")
+    timings["saved_patterns_seconds"] = round(timings["saved_patterns_seconds"], 3)
     append_file_log(source_name, f"PASS pattern={pattern}; rows={len(txns)}")
-    data = {"xnsTransactions": txns}
+    data = {"xnsTransactions": txns, "_timings": timings}
     append_agent_event(source_name, {"event": "run_passed", "pattern": pattern,
                                      "transaction_count": len(txns), "finished_at": now()})
     save_run_artifacts(source_name, "passed", data, warnings, pattern)
